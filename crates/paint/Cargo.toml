@@ -1,0 +1,20 @@
+[package]
+name = "luma-paint"
+description = "Display lists and software rasterisation for the Luma browser engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+luma-layout.workspace = true
+luma-style.workspace = true
+luma-text.workspace = true
+tiny-skia.workspace = true
+png.workspace = true
+
+[dev-dependencies]
+luma-html.workspace = true
+
+[lints]
+workspace = true

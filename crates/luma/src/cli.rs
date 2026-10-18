@@ -1,11 +1,15 @@
 //! Command-line arguments.
 
+use std::path::PathBuf;
+
 use clap::Parser;
 use luma_style::Viewport;
 
 /// Load an HTML document and run it through the Luma pipeline.
 ///
-/// With no `--dump-*` flag, the DOM tree is printed.
+/// `-o PATH` renders the page to a PNG file. With no `-o` and no `--dump-*`
+/// flag, the page is rendered as a PNG to standard output when that is not
+/// a terminal, and the DOM tree is printed when it is.
 #[derive(Debug, Parser)]
 #[command(name = "luma", version)]
 pub struct Cli {
@@ -27,6 +31,11 @@ pub struct Cli {
     /// Print the layout tree: one indented line per box with its rectangle.
     #[arg(long)]
     pub dump_layout: bool,
+
+    /// Render the page at the viewport size and write it as a PNG to PATH,
+    /// or to standard output if PATH is `-`.
+    #[arg(short, long, value_name = "PATH")]
+    pub output: Option<PathBuf>,
 
     /// Use installed system fonts as well as the bundled ones.
     #[arg(long)]
@@ -90,5 +99,14 @@ mod tests {
         assert!(!cli.dump_dom && !cli.dump_style && !cli.dump_text && !cli.dump_layout);
         assert!(!cli.verbose);
         assert!(!cli.system_fonts);
+        assert!(cli.output.is_none());
+    }
+
+    #[test]
+    fn output_takes_a_path() {
+        let cli = Cli::parse_from(["luma", "page.html", "-o", "out.png"]);
+        assert_eq!(cli.output, Some(PathBuf::from("out.png")));
+        let cli = Cli::parse_from(["luma", "page.html", "--output", "-"]);
+        assert_eq!(cli.output, Some(PathBuf::from("-")));
     }
 }

@@ -29,15 +29,15 @@ Luma is mainly a learning project for Rust, systems programming, and browser int
 -   [x] Style tree
 -   [x] Block layout
 -   [x] Box model support
--   [ ] Text rendering
--   [ ] Painting pipeline
+-   [x] Text rendering
+-   [x] Painting pipeline
 -   [ ] Window output
 -   [x] Local file loading
 -   [ ] Basic networking
 -   [ ] Browser UI
 -   [ ] Flexbox layout [^1]
 -   [ ] JavaScript support [^2]
--   [ ] Rendering snapshots
+-   [x] Rendering snapshots
 -   [ ] Benchmarks
 
 [^1]: Flexbox is planned after the basic block layout system is stable.

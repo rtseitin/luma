@@ -38,23 +38,102 @@ fn every_example_runs_cleanly() {
     for entry in std::fs::read_dir(dir).unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|e| e == "html") {
+            let png = temp_dir("examples").join(format!("{count}.png"));
             let o = luma(&[
                 path.to_str().unwrap(),
                 "--dump-dom",
                 "--dump-style",
                 "--dump-layout",
+                "-o",
+                png.to_str().unwrap(),
             ]);
             assert!(o.status.success(), "{}: {}", path.display(), stderr(&o));
             assert!(stdout(&o).starts_with("#document\n"));
+            assert!(std::fs::read(&png).unwrap().starts_with(PNG_SIGNATURE));
             count += 1;
         }
     }
     assert!(count >= 4);
 }
 
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("cli-{name}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+
 #[test]
-fn default_output_is_the_dom() {
-    let o = luma(&[&example("hello.html")]);
+fn piped_default_output_is_a_png() {
+    // Tests capture stdout, so it is never a terminal here.
+    let o = luma(&[&example("hello.html"), "--viewport", "300x200"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(o.stdout.starts_with(PNG_SIGNATURE));
+    assert!(stderr(&o).is_empty(), "{}", stderr(&o));
+
+    let path = temp_dir("piped").join("page.png");
+    std::fs::write(&path, &o.stdout).unwrap();
+    let canvas = luma_paint::Canvas::read_png(&path).unwrap();
+    assert_eq!((canvas.width, canvas.height), (300, 200));
+}
+
+#[test]
+fn output_flag_writes_a_png_file() {
+    let path = temp_dir("output").join("hello.png");
+    let o = luma(&[
+        &example("hello.html"),
+        "-o",
+        path.to_str().unwrap(),
+        "--viewport",
+        "320x240",
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(o.stdout.is_empty(), "nothing on stdout without a dump flag");
+    let canvas = luma_paint::Canvas::read_png(&path).unwrap();
+    assert_eq!((canvas.width, canvas.height), (320, 240));
+    // hello.css gives the body a #fafafa background, which fills the canvas.
+    assert_eq!(canvas.pixel(0, 239), Some([0xfa, 0xfa, 0xfa, 255]));
+    // Text was drawn: some pixels are much darker than the background.
+    assert!(canvas.pixels.chunks(4).any(|p| p[0] < 0x80));
+}
+
+#[test]
+fn output_flag_combines_with_dumps() {
+    let path = temp_dir("combined").join("hello.png");
+    let _ = std::fs::remove_file(&path);
+    let o = luma(&[
+        &example("hello.html"),
+        "-o",
+        path.to_str().unwrap(),
+        "--dump-layout",
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).starts_with("Block <html>"));
+    assert!(path.exists());
+}
+
+#[test]
+fn png_on_stdout_conflicts_with_dumps() {
+    let o = luma(&[&example("hello.html"), "-o", "-", "--dump-dom"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(o.stdout.is_empty());
+    assert!(stderr(&o).contains("cannot be combined"), "{}", stderr(&o));
+}
+
+#[test]
+fn unwritable_output_fails_with_one_line() {
+    let path = temp_dir("unwritable").join("missing-dir").join("out.png");
+    let o = luma(&[&example("hello.html"), "-o", path.to_str().unwrap()]);
+    assert_eq!(o.status.code(), Some(1));
+    let err = stderr(&o);
+    assert_eq!(err.lines().count(), 1, "{err}");
+    assert!(err.contains("out.png"), "{err}");
+}
+
+#[test]
+fn dump_dom_prints_the_tree() {
+    let o = luma(&[&example("hello.html"), "--dump-dom"]);
     assert!(o.status.success());
     let out = stdout(&o);
     assert!(
