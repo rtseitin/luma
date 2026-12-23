@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<body style="margin:0">
+  <div id="shell" style="display:grid; grid-template-areas:'head head' 'nav main' 'foot foot'; grid-template-columns:80px 1fr; grid-template-rows:30px 100px 20px; gap:5px">
+    <div id="h" style="grid-area:head"></div>
+    <div id="m" style="grid-area:main"></div>
+    <div id="n" style="grid-area:nav"></div>
+    <div id="f" style="grid-area:foot"></div>
+  </div>
+  <div id="align" style="display:grid; grid-template-columns:100px 100px 100px; grid-auto-rows:40px; margin-top:10px">
+    <div id="s1" style="justify-self:start; width:20px; height:10px"></div>
+    <div id="s2" style="justify-self:center; align-self:center; width:20px; height:10px"></div>
+    <div id="s3" style="justify-self:end; align-self:end; width:20px; height:10px"></div>
+    <div id="s4"></div>
+    <div id="s5" style="margin:auto; width:30px; height:20px"></div>
+    <div id="s6" style="align-self:start; padding:5px"></div>
+  </div>
+  <div id="pct" style="display:grid; grid-template-columns:1fr 1fr; height:100px; margin-top:10px">
+    <div id="p1"><div id="p1c" style="height:50%"></div></div>
+    <div id="p2" style="height:30px"></div>
+  </div>
+  <div id="flexin" style="display:flex; margin-top:10px">
+    <div id="gi" style="display:grid; grid-template-columns:30px 40px; gap:5px"><div id="gi1" style="height:10px"></div><div id="gi2"></div></div>
+    <div id="fx" style="flex:1; height:10px"></div>
+  </div>
+  <div id="gridflex" style="display:grid; grid-template-columns:150px 1fr; margin-top:10px">
+    <div id="fl" style="display:flex; justify-content:space-between"><div id="fl1" style="width:20px; height:10px"></div><div id="fl2" style="width:20px; height:10px"></div></div>
+  </div>
+</body>

@@ -4,6 +4,7 @@
 //! grammar in `luma-style`. Resolving relative units (em, vw, ...) to
 //! pixels needs context (font size, viewport) and is done there.
 
+use crate::math::{MathExpr, MathType};
 use crate::parser::ComponentValue;
 use crate::tokenizer::Token;
 
@@ -40,26 +41,48 @@ pub enum LengthUnit {
     Mm,
     /// Quarter-millimeters.
     Q,
+    /// 1% of the query container's width.
+    Cqw,
+    /// 1% of the query container's height.
+    Cqh,
+    /// 1% of the query container's inline size (its width).
+    Cqi,
+    /// 1% of the query container's block size (its height).
+    Cqb,
+    /// The smaller of `cqi` and `cqb`.
+    Cqmin,
+    /// The larger of `cqi` and `cqb`.
+    Cqmax,
 }
 
 impl LengthUnit {
-    fn from_name(name: &str) -> Option<Self> {
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
         Some(match name.to_ascii_lowercase().as_str() {
             "px" => Self::Px,
             "em" => Self::Em,
             "rem" => Self::Rem,
             "ex" => Self::Ex,
             "ch" => Self::Ch,
-            "vw" => Self::Vw,
-            "vh" => Self::Vh,
-            "vmin" => Self::Vmin,
-            "vmax" => Self::Vmax,
+            // The small, large and dynamic viewport units (CSS Values 4
+            // §6.1.2) are the same as the plain ones without collapsing
+            // browser toolbars; `vi`/`vb` are `vw`/`vh` in horizontal
+            // writing modes.
+            "vw" | "svw" | "lvw" | "dvw" | "vi" | "svi" | "lvi" | "dvi" => Self::Vw,
+            "vh" | "svh" | "lvh" | "dvh" | "vb" | "svb" | "lvb" | "dvb" => Self::Vh,
+            "vmin" | "svmin" | "lvmin" | "dvmin" => Self::Vmin,
+            "vmax" | "svmax" | "lvmax" | "dvmax" => Self::Vmax,
             "pt" => Self::Pt,
             "pc" => Self::Pc,
             "in" => Self::In,
             "cm" => Self::Cm,
             "mm" => Self::Mm,
             "q" => Self::Q,
+            "cqw" => Self::Cqw,
+            "cqh" => Self::Cqh,
+            "cqi" => Self::Cqi,
+            "cqb" => Self::Cqb,
+            "cqmin" => Self::Cqmin,
+            "cqmax" => Self::Cqmax,
             _ => return None,
         })
     }
@@ -115,22 +138,53 @@ impl Length {
 }
 
 /// A length or a percentage.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum LengthPercentage {
     /// A length.
     Length(Length),
     /// A percentage (`50.0` for `50%`); what it is relative to depends on
     /// the property.
     Percentage(f32),
+    /// A math function of length or percentage type.
+    Calc(Box<MathExpr>),
 }
 
 impl LengthPercentage {
-    /// Parse a dimension, percentage, or unitless `0`.
+    /// Parse a dimension, percentage, unitless `0`, or a math function
+    /// of length or percentage type.
     pub fn parse(cv: &ComponentValue) -> Option<Self> {
         if let ComponentValue::Token(Token::Percentage(p)) = cv {
             return Some(Self::Percentage(*p));
         }
+        if MathExpr::is_math_function(cv) {
+            let e = MathExpr::parse(cv)?;
+            return e
+                .ty()
+                .is_some_and(MathType::is_length_percentage)
+                .then(|| Self::Calc(Box::new(e)));
+        }
         Length::parse(cv).map(Self::Length)
+    }
+
+    /// Like [`parse`](Self::parse), but percentages (also inside math
+    /// functions) are rejected.
+    pub fn parse_length(cv: &ComponentValue) -> Option<Self> {
+        match Self::parse(cv)? {
+            Self::Percentage(_) => None,
+            Self::Calc(e) if e.ty() != Some(MathType::Length) => None,
+            lp => Some(lp),
+        }
+    }
+
+    /// Whether the value is negative, for grammars that forbid it. Math
+    /// functions are clamped at computed-value time instead, so they are
+    /// never negative here.
+    pub fn is_negative(&self) -> bool {
+        match self {
+            Self::Length(l) => l.value < 0.0,
+            Self::Percentage(p) => *p < 0.0,
+            Self::Calc(_) => false,
+        }
     }
 }
 
@@ -194,7 +248,7 @@ impl Color {
                 match name.to_ascii_lowercase().as_str() {
                     "rgb" | "rgba" => parse_rgb(&args).map(ColorValue::Color),
                     "hsl" | "hsla" => parse_hsl(&args).map(ColorValue::Color),
-                    _ => None,
+                    name => crate::color::parse_function(name, &args),
                 }
             }
             _ => None,
@@ -244,7 +298,7 @@ impl Color {
 
 /// Split function arguments into channels: either legacy comma-separated
 /// `a, b, c[, alpha]` or modern `a b c [/ alpha]`.
-fn split_channels<'a>(
+pub(crate) fn split_channels<'a>(
     args: &[&'a ComponentValue],
 ) -> Option<(Vec<&'a ComponentValue>, Option<&'a ComponentValue>)> {
     let has_comma = args
@@ -270,11 +324,11 @@ fn split_channels<'a>(
     }
 }
 
-fn clamp_u8(v: f32) -> u8 {
+pub(crate) fn clamp_u8(v: f32) -> u8 {
     v.round().clamp(0.0, 255.0) as u8
 }
 
-fn parse_alpha(cv: Option<&ComponentValue>) -> Option<u8> {
+pub(crate) fn parse_alpha(cv: Option<&ComponentValue>) -> Option<u8> {
     Some(match cv {
         None => 255,
         Some(ComponentValue::Token(Token::Number { value, .. })) => clamp_u8(value * 255.0),
@@ -547,6 +601,21 @@ mod tests {
     }
 
     #[test]
+    fn new_viewport_units_alias_the_classic_ones() {
+        for (name, unit) in [
+            ("svh", LengthUnit::Vh),
+            ("DVH", LengthUnit::Vh),
+            ("lvw", LengthUnit::Vw),
+            ("vi", LengthUnit::Vw),
+            ("vb", LengthUnit::Vh),
+            ("dvmin", LengthUnit::Vmin),
+            ("svmax", LengthUnit::Vmax),
+        ] {
+            assert_eq!(LengthUnit::from_name(name), Some(unit), "{name}");
+        }
+    }
+
+    #[test]
     fn hex_colors() {
         assert_eq!(color("#fff"), rgb(255, 255, 255));
         assert_eq!(color("#F00"), rgb(255, 0, 0));
@@ -575,6 +644,7 @@ mod tests {
         assert_eq!(color("rgb(1 2 3)"), rgb(1, 2, 3));
         assert_eq!(color("rgba(1, 2, 3, 0.5)"), rgba(1, 2, 3, 128));
         assert_eq!(color("rgb(1 2 3 / 50%)"), rgba(1, 2, 3, 128));
+        assert_eq!(color("rgba(0, 127, 0, 50%)"), rgba(0, 127, 0, 128));
         assert_eq!(color("rgb(100%, 0%, 50%)"), rgb(255, 0, 128));
         assert_eq!(color("rgb(300, -5, 0)"), rgb(255, 0, 0));
         assert_eq!(color("rgb(1, 2)"), None);

@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<!-- Phase 19: @import (nested, with a layer and media), @font-face from a
+     TrueType file, data: URL images, and srcset. -->
+<title>Resources</title>
+<style>
+  @import "resources/base.css";
+  @font-face {
+    font-family: "Brand Mono";
+    src: url(resources/missing.woff2) format("woff2"), url(../../text/assets/DejaVuSansMono.ttf) format("truetype");
+  }
+  h1 { font-family: "Brand Mono", serif; font-size: 24px }
+</style>
+<h1 id=brand>Web font</h1>
+<p class="imported themed">Imported rules apply; the unlayered one wins.</p>
+<p><img id=dot alt="dot" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E%3Ccircle cx='10' cy='10' r='9' fill='%230969da'/%3E%3C/svg%3E">
+<img id=hi srcset="data:image/svg+xml,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='80'%20height='40'%3E%3Crect%20width='80'%20height='40'%20fill='%231a7f37'/%3E%3C/svg%3E 2x"></p>

@@ -26,6 +26,12 @@ static BUNDLED: [&[u8]; 8] = [
     include_bytes!("../assets/DejaVuSansMono-BoldOblique.ttf"),
 ];
 
+const WEIGHT_AXIS: ttf_parser::Tag = ttf_parser::Tag::from_bytes(b"wght");
+const OPTICAL_SIZE_AXIS: ttf_parser::Tag = ttf_parser::Tag::from_bytes(b"opsz");
+
+/// What macOS's `system-ui` font is called in its file (lowercase).
+const MACOS_SYSTEM_FONT: &str = "system font";
+
 /// Font sizes are clamped to this many pixels.
 const MAX_SIZE: f32 = 10_000.0;
 
@@ -91,9 +97,35 @@ struct Face {
     bundled: Option<&'static [u8]>,
 }
 
+/// A variable face with its weight axis set.
+#[derive(Clone, Copy, PartialEq)]
+struct Instance {
+    base: FontId,
+    weight: u16,
+}
+
 type SelectKey = (String, u16, u8);
-type ShapeCache = HashMap<(FontId, u32), HashMap<String, ShapedRun>>;
+/// Shaped runs by face, size bits and OpenType features, then by text.
+type ShapeCache = HashMap<(FontId, u32, Vec<FontFeature>), HashMap<String, ShapedRun>>;
+
+/// An OpenType feature setting (`font-feature-settings`): a tag such as
+/// `*b"tnum"` and its value (0 off, 1 on, or an alternate's index).
+pub type FontFeature = ([u8; 4], u32);
 type RasterCache = HashMap<(FontId, u32, u16), RasterGlyph>;
+
+/// A font from a CSS `@font-face` rule.
+#[derive(Debug, Clone)]
+pub struct WebFont {
+    /// The `font-family` it is known by.
+    pub family: String,
+    /// The font file (TrueType or OpenType).
+    pub bytes: Arc<Vec<u8>>,
+    /// `font-weight`: the weights the file is for, lightest and heaviest
+    /// (the same unless it is a variable font), if the rule gives them.
+    pub weight: Option<(u16, u16)>,
+    /// `font-style`, if the rule gives one.
+    pub style: Option<FontStyle>,
+}
 
 /// Loaded fonts plus caches of selection, shaping, and rasterising
 /// results.
@@ -107,7 +139,15 @@ pub struct FontContext {
     /// Lowercased family name → the name as stored in `db`.
     names: HashMap<String, String>,
     data: Mutex<Vec<Option<FontData>>>,
+    /// The weights each `@font-face` font is declared for, which bound
+    /// what its weight axis is set to.
+    weight_ranges: HashMap<fontdb::ID, (u16, u16)>,
+    /// Variable faces at particular weights. Instance `i` has the id
+    /// `faces.len() + i`.
+    instances: Mutex<Vec<Instance>>,
     select_cache: Mutex<HashMap<SelectKey, FontId>>,
+    /// The face found for characters the selected face lacks.
+    fallback_cache: Mutex<HashMap<char, Option<FontId>>>,
     pub(crate) shape_cache: Mutex<ShapeCache>,
     pub(crate) raster_cache: Mutex<RasterCache>,
 }
@@ -127,6 +167,48 @@ impl FontContext {
         Self::build(true)
     }
 
+    /// A copy of this context with `fonts` added (CSS `@font-face`): each
+    /// font file's faces are registered under the rule's family name, with
+    /// its weight and style when the rule gives them. Files that aren't
+    /// TrueType or OpenType are skipped.
+    pub fn with_web_fonts(&self, fonts: &[WebFont]) -> Self {
+        let mut db = self.db.clone();
+        let mut weight_ranges = self.weight_ranges.clone();
+        for font in fonts {
+            let source: Arc<dyn AsRef<[u8]> + Send + Sync> = font.bytes.clone();
+            for id in db.load_font_source(Source::Binary(source)) {
+                let Some(mut info) = db.face(id).cloned() else {
+                    continue;
+                };
+                db.remove_face(id);
+                info.families = vec![(font.family.clone(), fontdb::Language::English_UnitedStates)];
+                // Without the descriptor a face is for normal weight.
+                let (low, high) = font.weight.unwrap_or((400, 400));
+                let (low, high) = (low.clamp(1, 1000), high.clamp(1, 1000));
+                if font.weight.is_some() {
+                    // Among several faces, a range counts as its weight
+                    // nearest normal.
+                    info.weight = Weight(400u16.max(low).min(high.max(low)));
+                }
+                if let Some(s) = font.style {
+                    info.style = match s {
+                        FontStyle::Normal => Style::Normal,
+                        FontStyle::Italic => Style::Italic,
+                        FontStyle::Oblique => Style::Oblique,
+                    };
+                }
+                let id = db.push_face_info(info);
+                weight_ranges.insert(id, (low, high.max(low)));
+            }
+        }
+        let bundled: Vec<(fontdb::ID, &'static [u8])> = self
+            .faces
+            .iter()
+            .filter_map(|f| Some((f.db_id, f.bundled?)))
+            .collect();
+        Self::from_db(db, bundled, weight_ranges)
+    }
+
     fn build(system: bool) -> Self {
         let mut db = Database::new();
         let mut bundled = Vec::new();
@@ -138,6 +220,21 @@ impl FontContext {
         }
         if system {
             db.load_system_fonts();
+            // Browsers' default fonts on macOS, where installed (fontdb's
+            // own defaults are the Windows ones).
+            let has = |db: &Database, name: &str| {
+                db.faces()
+                    .any(|f| f.families.iter().any(|(n, _)| n.eq_ignore_ascii_case(name)))
+            };
+            if has(&db, "Times") {
+                db.set_serif_family("Times");
+            }
+            if has(&db, "Helvetica") {
+                db.set_sans_serif_family("Helvetica");
+            }
+            if has(&db, "Menlo") {
+                db.set_monospace_family("Menlo");
+            }
         } else {
             db.set_serif_family(SANS);
             db.set_sans_serif_family(SANS);
@@ -145,7 +242,15 @@ impl FontContext {
             db.set_fantasy_family(SANS);
             db.set_monospace_family(MONO);
         }
+        Self::from_db(db, bundled, HashMap::new())
+    }
 
+    /// A context over `db`, whose `bundled` faces have static data.
+    fn from_db(
+        db: Database,
+        bundled: Vec<(fontdb::ID, &'static [u8])>,
+        weight_ranges: HashMap<fontdb::ID, (u16, u16)>,
+    ) -> Self {
         let mut faces = Vec::new();
         for &(id, bytes) in &bundled {
             if let Some(info) = db.face(id) {
@@ -187,7 +292,10 @@ impl FontContext {
             by_db_id,
             names,
             data: Mutex::new(vec![None; face_count]),
+            weight_ranges,
+            instances: Mutex::default(),
             select_cache: Mutex::default(),
+            fallback_cache: Mutex::default(),
             shape_cache: Mutex::default(),
             raster_cache: Mutex::default(),
         }
@@ -200,7 +308,7 @@ impl FontContext {
     /// any face wins; within it the CSS matching rules pick the style and
     /// then the nearest weight (for a requested weight of 500 or more,
     /// heavier faces are preferred; below 400, lighter ones). When no
-    /// listed family is available, `sans-serif` is used.
+    /// listed family is available, `serif` is used, the default font.
     pub fn select(&self, family: &[String], weight: u16, style: FontStyle) -> FontId {
         let key = (family.join("\0"), weight, style as u8);
         if let Some(&id) = lock(&self.select_cache).get(&key) {
@@ -209,7 +317,7 @@ impl FontContext {
 
         let mut families: Vec<Family<'_>> =
             family.iter().filter_map(|name| self.family(name)).collect();
-        families.extend([Family::SansSerif, Family::Name(SANS)]);
+        families.extend([Family::Serif, Family::Name(SANS)]);
         let query = Query {
             families: &families,
             weight: Weight(weight.clamp(1, 1000)),
@@ -225,6 +333,7 @@ impl FontContext {
             .query(&query)
             .and_then(|id| self.by_db_id.get(&id).copied())
             .unwrap_or(FontId(0));
+        let id = self.at_weight(id, weight);
 
         let mut cache = lock(&self.select_cache);
         if cache.len() >= CACHE_LIMIT {
@@ -234,13 +343,112 @@ impl FontContext {
         id
     }
 
+    /// `font` with its weight axis, if it has one, set to `weight` (within
+    /// what its `@font-face` rule declares).
+    fn at_weight(&self, font: FontId, weight: u16) -> FontId {
+        let axis = self.with_face(font, |face| {
+            face.variation_axes()
+                .into_iter()
+                .find(|a| a.tag == WEIGHT_AXIS)
+        });
+        let Some(axis) = axis else {
+            return font;
+        };
+        let (low, high) = self
+            .weight_ranges
+            .get(&self.faces[font.index()].db_id)
+            .copied()
+            .unwrap_or((1, 1000));
+        let weight = weight.clamp(low, high);
+        if f32::from(weight) == axis.def_value {
+            return font;
+        }
+        let instance = Instance { base: font, weight };
+        let mut instances = lock(&self.instances);
+        let i = instances
+            .iter()
+            .position(|i| *i == instance)
+            .unwrap_or_else(|| {
+                instances.push(instance);
+                instances.len() - 1
+            });
+        FontId((self.faces.len() + i) as u32)
+    }
+
+    /// The face an id refers to and, for an instance of a variable one,
+    /// its weight.
+    fn resolve(&self, font: FontId) -> (FontId, Option<u16>) {
+        match font.index().checked_sub(self.faces.len()) {
+            None => (font, None),
+            Some(i) => lock(&self.instances)
+                .get(i)
+                .map_or((FontId(0), None), |i| (i.base, Some(i.weight))),
+        }
+    }
+
+    /// A face that has a glyph for `c`, for when the selected one doesn't:
+    /// the usual system symbol and CJK fonts first, then the bundled ones.
+    /// (Not every installed font is searched: that would mean reading
+    /// them all.)
+    pub fn fallback_for(&self, c: char) -> Option<FontId> {
+        if let Some(&found) = lock(&self.fallback_cache).get(&c) {
+            return found;
+        }
+        const FAMILIES: [&str; 17] = [
+            "Apple Symbols",
+            "Menlo",
+            "Arial Unicode MS",
+            "Hiragino Sans",
+            "PingFang SC",
+            "Apple SD Gothic Neo",
+            "Segoe UI Symbol",
+            "Segoe UI",
+            "Microsoft YaHei",
+            "Noto Sans",
+            "Noto Sans Symbols",
+            "Noto Sans Symbols 2",
+            "Noto Sans CJK SC",
+            "Apple Color Emoji",
+            "Noto Color Emoji",
+            "Segoe UI Emoji",
+            "DejaVu Sans",
+        ];
+        let has = |id: FontId| self.with_face(id, |f| f.glyph_index(c).is_some());
+        let found = FAMILIES
+            .iter()
+            .filter(|name| self.names.contains_key(&name.to_lowercase()))
+            .map(|name| self.select(&[(*name).to_owned()], 400, FontStyle::Normal))
+            .chain((0..self.faces.len().min(BUNDLED.len())).map(|i| FontId(i as u32)))
+            .find(|&id| has(id));
+        let mut cache = lock(&self.fallback_cache);
+        if cache.len() >= CACHE_LIMIT {
+            cache.clear();
+        }
+        cache.insert(c, found);
+        found
+    }
+
+    /// A color emoji face that has `c`, if one is installed.
+    pub fn emoji_font_for(&self, c: char) -> Option<FontId> {
+        ["Apple Color Emoji", "Noto Color Emoji", "Segoe UI Emoji"]
+            .iter()
+            .filter(|name| self.names.contains_key(&name.to_lowercase()))
+            .map(|name| self.select(&[(*name).to_owned()], 400, FontStyle::Normal))
+            .find(|&id| self.with_face(id, |f| f.glyph_index(c).is_some()))
+    }
+
     fn family<'a>(&'a self, name: &str) -> Option<Family<'a>> {
         let name = name.trim().to_lowercase();
         Some(match name.as_str() {
-            "serif" | "ui-serif" => Family::Serif,
-            "sans-serif" | "system-ui" | "ui-sans-serif" | "ui-rounded" | "-apple-system"
-            | "blinkmacsystemfont" => Family::SansSerif,
-            "monospace" | "ui-monospace" => Family::Monospace,
+            "serif" => Family::Serif,
+            "system-ui" | "-apple-system" | "blinkmacsystemfont" => {
+                match self.names.get(MACOS_SYSTEM_FONT) {
+                    Some(name) => Family::Name(name),
+                    None => Family::SansSerif,
+                }
+            }
+            "sans-serif" => Family::SansSerif,
+            "monospace" => Family::Monospace,
             "cursive" => Family::Cursive,
             "fantasy" => Family::Fantasy,
             _ => Family::Name(self.names.get(&name)?),
@@ -250,6 +458,7 @@ impl FontContext {
     /// Description of a face. An id from another context gets the
     /// fallback face's description.
     pub fn face_info(&self, font: FontId) -> &FaceInfo {
+        let (font, _) = self.resolve(font);
         let face = self.faces.get(font.index()).unwrap_or(&self.faces[0]);
         &face.info
     }
@@ -266,11 +475,33 @@ impl FontContext {
         font: FontId,
         f: impl FnOnce(ttf_parser::Face<'_>) -> R,
     ) -> R {
+        let (font, weight) = self.resolve(font);
         let data = self.data(font);
         match ttf_parser::Face::parse(data.as_slice(), data.index) {
-            Ok(face) => f(face),
+            Ok(mut face) => {
+                if let Some(weight) = weight {
+                    face.set_variation(WEIGHT_AXIS, f32::from(weight));
+                }
+                f(face)
+            }
             Err(_) => f(fallback_face()),
         }
+    }
+
+    /// [`Self::with_face`] for use at `size` pixels: a face with an
+    /// optical size axis is set to it (`font-optical-sizing: auto`).
+    pub(crate) fn with_face_at<R>(
+        &self,
+        font: FontId,
+        size: f32,
+        f: impl FnOnce(ttf_parser::Face<'_>) -> R,
+    ) -> R {
+        self.with_face(font, |mut face| {
+            if face.is_variable() {
+                face.set_variation(OPTICAL_SIZE_AXIS, size);
+            }
+            f(face)
+        })
     }
 
     fn data(&self, font: FontId) -> FontData {

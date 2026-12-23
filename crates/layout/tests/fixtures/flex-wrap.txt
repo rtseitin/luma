@@ -1,0 +1,20 @@
+Block <html> at (0,0) size 400x340
+  Block <body> at (0,0) size 400x340
+    Flex <div#w1.w> at (0,0) size 160x80
+      Block <div#a1> at (0,0) size 70x20
+      Block <div#a2> at (85,0) size 70x20
+      Block <div#a3> at (0,30) size 70x20
+      Block <div#a4> at (85,30) size 70x20
+      Block <div#a5> at (0,60) size 70x20
+    Flex <div#w2.w> at (0,80) size 160x100
+      Block <div#b1> at (0,110) size 70x20
+      Block <div#b2> at (70,110) size 70x20
+      Block <div#b3> at (0,130) size 70x20
+    Flex <div#w3.w> at (0,180) size 160x100
+      Block <div#c1> at (0,180) size 70x20
+      Block <div#c2> at (70,180) size 70x50
+      Block <div#c3> at (0,230) size 70x20
+    Flex <div#w4.w> at (0,280) size 160x60
+      Block <div#d1> at (0,320) size 70x20
+      Block <div#d2> at (70,320) size 70x20
+      Block <div#d3> at (0,300) size 70x20

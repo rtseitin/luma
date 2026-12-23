@@ -1,0 +1,13 @@
+Block <html> at (0,0) size 400x290
+  Block <body> at (0,0) size 400x290
+    Flex <div#page> at (0,0) size 200x150
+      Block <header#h> at (0,0) size 200x30
+      Block <main#m> at (0,30) size 200x95
+      Block <footer#f> at (0,130) size 200x20
+    Flex <div#rev> at (0,150) size 100x80
+      Block <div#r2> at (25,210) size 50x20
+      Block <div#r1> at (35,190) size 30x20
+      Block <div#r3> at (50,180) size 0x10
+    Flex <div#minh> at (0,230) size 120x60
+      Block <div#m1> at (0,230) size 120x10
+      Block <div#m2> at (100,280) size 20x10

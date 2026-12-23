@@ -23,9 +23,9 @@
 //! This is a learning project, so several parts of the WHATWG algorithm are
 //! reduced:
 //!
-//! - Tables are built with implied `tbody`/`tr` and cell auto-closing, but
-//!   there are no table insertion modes and no foster parenting. Text
-//!   between table tags stays where it is instead of being hoisted.
+//! - Tables are built with implied `tbody`/`tr` and cell auto-closing, and
+//!   misplaced content is foster-parented before the table, but there are
+//!   no separate table insertion modes.
 //! - No `frameset`, `template`, `select`, or ruby insertion modes; those
 //!   elements are treated as ordinary elements.
 //! - `svg` and `math` subtrees are parsed as ordinary HTML elements, except
@@ -36,6 +36,7 @@
 //!   punctuation, arrows, math, Greek). Numeric references are complete.
 
 mod entities;
+mod svg_names;
 mod tokenizer;
 mod tree_builder;
 
@@ -57,14 +58,16 @@ pub struct ParseError {
     pub message: &'static str,
 }
 
-/// Parse an HTML document, discarding parse errors.
+/// Parse an HTML document that runs no scripts, discarding parse errors.
 pub fn parse(source: &str) -> Document {
-    parse_with_errors(source).0
+    parse_with_errors(source, false).0
 }
 
 /// Parse an HTML document and return the parse errors encountered.
 ///
 /// The document is always complete; errors are purely diagnostic.
-pub fn parse_with_errors(source: &str) -> (Document, Vec<ParseError>) {
-    tree_builder::TreeBuilder::new(Tokenizer::new(source)).run()
+/// `scripting` is the spec's scripting flag: whether the page's scripts
+/// will run, which changes how a `<noscript>` in the head is read.
+pub fn parse_with_errors(source: &str, scripting: bool) -> (Document, Vec<ParseError>) {
+    tree_builder::TreeBuilder::new(Tokenizer::new(source), scripting).run()
 }

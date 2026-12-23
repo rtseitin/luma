@@ -313,3 +313,31 @@
 |       <dt>
 |         "c"
 
+
+#data
+<head><noscript><style>a</style><img src=x></noscript><link></head><body>x
+#errors
+#script-on
+#document
+| <html>
+|   <head>
+|     <noscript>
+|       <style>
+|         "a"
+|     <link>
+|   <body>
+|     "x"
+
+#data
+<head><noscript><style>a</style><p>Turn on scripts</noscript>
+#errors
+#script-off
+#document
+| <html>
+|   <head>
+|     <noscript>
+|       <style>
+|         "a"
+|   <body>
+|     <p>
+|       "Turn on scripts"

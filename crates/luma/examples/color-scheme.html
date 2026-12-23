@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<!-- Follows the system colour scheme the way design systems do: the
+     `auto` colour mode picks light or dark tokens with
+     prefers-color-scheme. Try `luma --color-scheme dark`. -->
+<html data-color-mode="auto">
+<title>Colour scheme</title>
+<style>
+  @layer reset, tokens;
+  @layer reset {
+    body { margin: 0; background-color: red; }
+  }
+  @layer tokens {
+    :root { --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --accent: #0969da; --border: #d1d9e0; }
+    @media (prefers-color-scheme: dark) {
+      [data-color-mode=auto] { --bg: #0d1117; --fg: #f0f6fc; --muted: #9198a1; --accent: #4493f8; --border: #3d444d; }
+    }
+  }
+  body { background-color: var(--bg); color: var(--fg); font-family: sans-serif; padding: 16px; }
+  .box { box-sizing: border-box; width: min(100%, 360px); padding: 16px; border: 1px solid var(--border); }
+  .box p { margin: 0 0 8px; color: var(--muted); font: 13px/1.4 sans-serif; }
+  @supports (display: flex) { .row { display: flex; gap: 8px; } }
+  @supports not (display: flex) { .row { display: none; } }
+  .chip { padding: 2px 8px; border: 1px solid var(--accent); color: var(--accent); font-size: 12px; }
+  @media (hover: hover) and (pointer: fine) { .chip { border-width: 2px; } }
+</style>
+<body>
+  <div class="box">
+    <h2 style="margin: 0 0 8px; font-size: 18px">Colour scheme</h2>
+    <p>Light by default; dark with --color-scheme dark.</p>
+    <div class="row"><span class="chip">@layer</span><span class="chip">@supports</span><span class="chip">@media</span></div>
+  </div>
+</body>
+</html>

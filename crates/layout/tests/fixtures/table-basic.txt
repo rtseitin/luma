@@ -1,0 +1,65 @@
+Block <html> at (0,0) size 400x138
+  Block <body> at (0,0) size 400x138
+    TableWrapper <table#t1> at (0,0) size 120x30
+      Block <table#t1> at (0,0) size 120x30
+        Block <tbody> at (2,2) size 116x26
+          Block <tr#r1> at (2,2) size 116x12
+            Block <td#c11> at (3,3) size 60x10
+              Line at (3,3) size 60x10
+                InlineBlock <i> at (3,3) size 30x10
+            Block <td#c12> at (67,3) size 50x10
+              Line at (67,3) size 50x10
+                InlineBlock <i> at (67,3) size 50x10
+          Block <tr#r2> at (2,16) size 116x12
+            Block <td#c21> at (3,17) size 60x10
+              Line at (3,17) size 60x10
+                InlineBlock <i> at (3,17) size 60x10
+            Block <td#c22> at (67,17) size 50x10
+    TableWrapper <table#t2> at (0,30) size 300x28
+      Block <table#t2> at (6,36) size 288x16
+        Block <tbody> at (11,39) size 278x10
+          Block <tr> at (11,39) size 278x10
+            Block <td#d1> at (11,39) size 78x10
+              Line at (11,39) size 78x10
+                InlineBlock <i> at (11,39) size 40x10
+            Block <td#d2> at (94,39) size 195x10
+              Line at (94,39) size 195x10
+                InlineBlock <i> at (94,39) size 100x10
+    TableWrapper <table#t3> at (0,58) size 120x20
+      Block <table#t3> at (0,58) size 120x20
+        Block <tbody> at (0,58) size 120x20
+          Block <tr> at (0,58) size 120x10
+            Block <td#e1> at (0,58) size 120x10
+              Line at (0,58) size 120x10
+                InlineBlock <i> at (0,58) size 120x10
+          Block <tr> at (0,68) size 120x10
+            Block <td#e2> at (0,68) size 48x10
+              Line at (0,68) size 48x10
+                InlineBlock <i> at (0,68) size 20x10
+            Block <td#e3> at (48,68) size 72x10
+              Line at (48,68) size 72x10
+                InlineBlock <i> at (48,68) size 30x10
+    TableWrapper <table#t4> at (0,78) size 40x50
+      Block <table#t4> at (0,78) size 40x50
+        Block <tbody> at (0,78) size 40x50
+          Block <tr> at (0,78) size 40x25
+            Block <td#f1> at (0,78) size 20x50
+              Line at (0,98) size 20x10
+                InlineBlock <i> at (0,98) size 20x10
+            Block <td#f2> at (20,78) size 20x25
+              Line at (20,85.5) size 20x10
+                InlineBlock <i> at (20,85.5) size 20x10
+          Block <tr> at (0,103) size 40x25
+            Block <td#f3> at (20,103) size 20x25
+              Line at (20,110.5) size 20x10
+                InlineBlock <i> at (20,110.5) size 20x10
+    TableWrapper <table#t5> at (0,128) size 200x10
+      Block <table#t5> at (0,128) size 200x10
+        Block <tbody> at (0,128) size 200x10
+          Block <tr> at (0,128) size 200x10
+            Block <td#g1> at (0,128) size 50x10
+              Line at (0,128) size 50x10
+                InlineBlock <i> at (0,128) size 10x10
+            Block <td#g2> at (50,128) size 150x10
+              Line at (50,128) size 150x10
+                InlineBlock <i> at (50,128) size 10x10

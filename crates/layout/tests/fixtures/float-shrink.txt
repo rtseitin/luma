@@ -1,0 +1,43 @@
+Block <html> at (0,0) size 400x105
+  Block <body> at (0,0) size 400x90
+    Block <div#c1> at (0,0) size 300x0
+      Block <div#f1> at (7,7) size 64x10
+        Line at (7,7) size 64x10
+          InlineBlock <i#a1> at (7,7) size 30x10
+          Text " " at (37,12) size 4x0 baseline=12
+          InlineBlock <i#a2> at (41,7) size 30x10
+      Block <div#f2> at (150,0) size 150x20
+      Block <span#s1> at (78,0) size 20x20
+    Block <div#c2> at (0,0) size 150x0
+      Block <div#f3> at (0,24) size 150x20
+        Line at (0,24) size 150x10
+          InlineBlock <i> at (0,24) size 30x10
+          Text " " at (30,29) size 4x0 baseline=29
+          InlineBlock <i> at (34,24) size 30x10
+          Text " " at (64,29) size 4x0 baseline=29
+          InlineBlock <i> at (68,24) size 30x10
+          Text " " at (98,29) size 4x0 baseline=29
+          InlineBlock <i> at (102,24) size 30x10
+        Line at (0,34) size 150x10
+          InlineBlock <i> at (0,34) size 30x10
+          Text " " at (30,39) size 4x0 baseline=39
+          InlineBlock <i> at (34,34) size 30x10
+    AnonymousBlock at (0,0) size 400x50
+      Line at (150,20) size 250x30
+        InlineBlock <div#c3> at (150,20) size 70x30
+          Block <div#f4> at (150,20) size 40x30
+          Line at (190,20) size 30x10
+            InlineBlock <i#a3> at (190,20) size 30x10
+    Block <div#c4> at (0,70) size 200x20
+      Block <div#p1> at (0,70) size 200x20
+        Block <div#f5> at (160,75) size 40x30
+        Line at (0,70) size 160x10
+          InlineBlock <i#a4> at (0,70) size 30x10
+          Text " " at (30,75) size 4x0 baseline=75
+          InlineBlock <i#a5> at (34,70) size 30x10
+          Text " " at (64,75) size 4x0 baseline=75
+          InlineBlock <i#a6> at (68,70) size 30x10
+          Text " " at (98,75) size 4x0 baseline=75
+          InlineBlock <i#a7> at (102,70) size 30x10
+        Line at (0,80) size 160x10
+          InlineBlock <i#a8> at (0,80) size 30x10

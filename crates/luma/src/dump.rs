@@ -8,8 +8,8 @@ use std::fmt::Write;
 
 use luma_dom::{Document, Element, NodeId};
 use luma_style::{
-    Color, ComputedStyle, Display, Edges, LengthPct, LineHeight, MaxSize, Size, StyleMap,
-    TextDecoration, WhiteSpace,
+    BoxSizing, Color, ComputedStyle, Display, Edges, FlexBasis, LengthPct, LineHeight, Linear,
+    MaxSize, Size, StyleMap, TextDecoration, WhiteSpace,
 };
 use luma_text::FontContext;
 
@@ -19,8 +19,11 @@ use luma_text::FontContext;
 /// <p class="x"> display=Block ... color=#222222 font-size=16 margin=[16,0,16,0] ...
 /// ```
 ///
-/// Edges whose four sides are equal are written as a single value.
-/// Elements without a computed style are skipped.
+/// Edges whose four sides are equal are written as a single value. The
+/// flex properties (`flex-direction` through `column-gap`) follow only
+/// where they differ from their initial values, since most elements are
+/// neither flex containers nor flex items. Elements without a computed
+/// style are skipped.
 pub fn style_dump(doc: &Document, styles: &StyleMap) -> String {
     let mut out = String::new();
     let mut stack: Vec<(NodeId, usize)> = vec![(doc.root(), 0)];
@@ -168,6 +171,81 @@ fn write_style(out: &mut String, s: &ComputedStyle) {
     for (name, value) in fields {
         let _ = write!(out, " {name}={value}");
     }
+
+    if s.box_sizing == BoxSizing::BorderBox {
+        out.push_str(" box-sizing=border-box");
+    }
+    // Values would swamp the dump: GitHub declares ~29 000 on `:root`.
+    if !s.custom.is_empty() {
+        let _ = write!(out, " custom-properties={}", s.custom.len());
+    }
+
+    let initial = ComputedStyle::initial();
+    let flex_fields: [(&str, bool, String); 12] = [
+        (
+            "flex-direction",
+            s.flex_direction != initial.flex_direction,
+            format!("{:?}", s.flex_direction),
+        ),
+        (
+            "flex-wrap",
+            s.flex_wrap != initial.flex_wrap,
+            format!("{:?}", s.flex_wrap),
+        ),
+        (
+            "justify-content",
+            s.justify_content != initial.justify_content,
+            format!("{:?}", s.justify_content),
+        ),
+        (
+            "align-items",
+            s.align_items != initial.align_items,
+            format!("{:?}", s.align_items),
+        ),
+        (
+            "align-self",
+            s.align_self != initial.align_self,
+            s.align_self.map_or("auto".to_owned(), |a| format!("{a:?}")),
+        ),
+        (
+            "align-content",
+            s.align_content != initial.align_content,
+            format!("{:?}", s.align_content),
+        ),
+        (
+            "flex-grow",
+            s.flex_grow != initial.flex_grow,
+            num(s.flex_grow),
+        ),
+        (
+            "flex-shrink",
+            s.flex_shrink != initial.flex_shrink,
+            num(s.flex_shrink),
+        ),
+        (
+            "flex-basis",
+            s.flex_basis != initial.flex_basis,
+            match s.flex_basis {
+                FlexBasis::Auto => "auto".to_owned(),
+                FlexBasis::Content => "content".to_owned(),
+                FlexBasis::Length(l) => length_pct(l),
+            },
+        ),
+        ("order", s.order != initial.order, s.order.to_string()),
+        (
+            "row-gap",
+            s.row_gap != initial.row_gap,
+            length_pct(s.row_gap),
+        ),
+        (
+            "column-gap",
+            s.column_gap != initial.column_gap,
+            length_pct(s.column_gap),
+        ),
+    ];
+    for (name, _, value) in flex_fields.into_iter().filter(|f| f.1) {
+        let _ = write!(out, " {name}={value}");
+    }
 }
 
 /// A pixel value with at most two decimals and no trailing zeros.
@@ -182,9 +260,16 @@ fn num(v: f32) -> String {
 }
 
 fn length_pct(v: LengthPct) -> String {
+    let linear = |l: Linear| format!("calc({}+{}%)", num(l.px), num(l.percent));
     match v {
         LengthPct::Px(px) => num(px),
         LengthPct::Percent(p) => format!("{}%", num(p)),
+        LengthPct::Calc { px, percent } => linear(Linear { px, percent }),
+        LengthPct::Min(a, b) => format!("min({},{})", linear(a), linear(b)),
+        LengthPct::Max(a, b) => format!("max({},{})", linear(a), linear(b)),
+        LengthPct::Clamp(lo, a, b) => {
+            format!("clamp({},{},{})", linear(lo), linear(a), linear(b))
+        }
     }
 }
 
@@ -326,6 +411,57 @@ mod tests {
         ] {
             assert!(line.contains(expected), "{expected:?} not in {line}");
         }
+    }
+
+    #[test]
+    fn custom_property_counts_not_values() {
+        let out = dump(
+            "<style>:root { --a: 1px; --b: red } p { --c: var(--a) }</style><p>x</p><div></div>",
+        );
+        assert!(line_for(&out, "<html").contains(" custom-properties=2"));
+        assert!(line_for(&out, "<p").contains(" custom-properties=3"));
+        assert!(!out.contains("red"), "{out}");
+        let out = dump("<p>x</p>");
+        assert!(!out.contains("custom-properties"), "{out}");
+        assert!(!out.contains("box-sizing"), "{out}");
+        let out = dump("<p style='box-sizing: border-box; width: calc(50% - 4px)'>x</p>");
+        let p = line_for(&out, "<p");
+        assert!(p.contains(" box-sizing=border-box"), "{p}");
+        assert!(p.contains(" width=calc(-4+50%)"), "{p}");
+    }
+
+    #[test]
+    fn flex_values_only_where_set() {
+        let out = dump(
+            "<div style='display:flex; flex-flow:column wrap; gap:4px 10%'>\
+             <p style='flex:1; order:2; align-self:center'>x</p><p>y</p></div>",
+        );
+        let div = line_for(&out, "<div");
+        for expected in [
+            " display=Flex ",
+            " flex-direction=Column ",
+            " flex-wrap=Wrap ",
+            " row-gap=4 ",
+            " column-gap=10%",
+        ] {
+            assert!(div.contains(expected), "{expected:?} not in {div}");
+        }
+        assert!(!div.contains("flex-grow"), "{div}");
+        let p = line_for(&out, "<p");
+        for expected in [
+            " flex-grow=1",
+            " flex-basis=0%",
+            " order=2",
+            " align-self=Center",
+        ] {
+            assert!(p.contains(expected), "{expected:?} not in {p}");
+        }
+        assert!(!p.contains("flex-shrink"), "initial: {p}");
+        let plain = out.lines().filter(|l| l.contains("<p>")).nth(1).unwrap();
+        assert!(
+            !plain.contains(" flex-") && !plain.contains(" order="),
+            "{plain}"
+        );
     }
 
     #[test]

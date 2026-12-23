@@ -309,9 +309,85 @@ impl Tokenizer {
                 }
             }
             c if c.is_ascii_digit() => self.consume_numeric(),
+            'u' | 'U' if let Some(len) = self.unicode_range_len() => {
+                let text: String = self.chars[self.pos..self.pos + len].iter().collect();
+                self.pos += len;
+                Token::Ident(text)
+            }
             c if is_name_start(c) => self.consume_ident_like(),
             c => self.single(Token::Delim(c)),
         })
+    }
+
+    /// The length of a `U+hhhh`, `U+hh??`, or `U+hhhh-hhhh` unicode range
+    /// at the current position, read as one identifier (as CSS 2.1's
+    /// unicode-range token was), so that hex digits like `4E00` survive.
+    /// Only in value position (after `:`, or after `,` following another
+    /// range) and when followed by a delimiter, so selectors like `u+a` or
+    /// `b, u+a` are never affected.
+    fn unicode_range_len(&self) -> Option<usize> {
+        if self.peek(1) != Some('+') {
+            return None;
+        }
+        // The last non-whitespace character before `end`, and its index.
+        let last = |end: usize| {
+            self.chars[..end]
+                .iter()
+                .enumerate()
+                .rev()
+                .find(|(_, c)| !is_ws(**c))
+                .map(|(i, c)| (i, *c))
+        };
+        match last(self.pos) {
+            Some((_, ':')) => {}
+            Some((comma, ',')) => {
+                // The item before the comma must be a range: `U+` then
+                // hex digits, `?` and `-`.
+                let (end, _) = last(comma)?;
+                let mut i = end + 1;
+                while i > 0
+                    && (self.chars[i - 1].is_ascii_hexdigit()
+                        || matches!(self.chars[i - 1], '?' | '-'))
+                {
+                    i -= 1;
+                }
+                if !(i >= 2
+                    && i <= end
+                    && self.chars[i - 1] == '+'
+                    && matches!(self.chars[i - 2], 'u' | 'U'))
+                {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        let hex_run = |from: usize, wild: bool| {
+            let mut n = 0;
+            while n < 6 {
+                match self.peek(from + n) {
+                    Some(c) if c.is_ascii_hexdigit() => n += 1,
+                    Some('?') if wild => n += 1,
+                    _ => break,
+                }
+            }
+            n
+        };
+        let first = hex_run(2, true);
+        if first == 0 {
+            return None;
+        }
+        let mut len = 2 + first;
+        if self.peek(len) == Some('-') {
+            let second = hex_run(len + 1, false);
+            if second > 0 {
+                len += 1 + second;
+            }
+        }
+        match self.peek(len) {
+            None | Some(',' | ';' | '}' | '!' | ')') => Some(len),
+            Some(c) if is_ws(c) => Some(len),
+            _ => None,
+        }
     }
 
     // ----- helpers --------------------------------------------------------
@@ -611,6 +687,20 @@ pub fn tokenize(source: &str) -> Vec<Token> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unicode_ranges_keep_their_hex_digits() {
+        let t = tokenize("unicode-range: U+4E00-9FFF, u+1F??;");
+        assert!(t.contains(&Token::Ident("U+4E00-9FFF".into())), "{t:?}");
+        assert!(t.contains(&Token::Ident("u+1F??".into())), "{t:?}");
+        // Selectors are left alone.
+        let t = tokenize("u+a{color:red} b, u+a {}");
+        assert!(
+            !t.iter()
+                .any(|t| matches!(t, Token::Ident(s) if s.contains('+'))),
+            "{t:?}"
+        );
+    }
 
     fn ident(s: &str) -> Token {
         Token::Ident(s.into())

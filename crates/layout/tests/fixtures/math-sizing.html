@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<body style="margin:0">
+  <div id="calc" style="width:calc(100% - 20px); height:calc(10px + 1em)"></div>
+  <div id="min" style="width:min(100%, 150px); height:10px"></div>
+  <div id="max" style="width:max(50%, 100px); height:10px"></div>
+  <div id="wrap" style="width:200px">
+    <div id="minpct" style="width:min(100%, 600px); height:10px"></div>
+    <div id="cm" style="margin-left:calc(25% + 5px); width:calc(50% - 2 * 5px); height:5px"></div>
+  </div>
+  <div id="bb" style="box-sizing:border-box; width:200px; height:50px; padding:10px 20px; border:5px solid"></div>
+  <div id="bbpct" style="box-sizing:border-box; width:50%; padding:0 10%; border-left:10px solid; height:10px"></div>
+  <div id="bbtiny" style="box-sizing:border-box; width:10px; padding:0 20px; height:10px"></div>
+  <div id="bbmax" style="box-sizing:border-box; max-width:100px; padding:0 10px; height:10px"></div>
+  <div id="bbminh" style="box-sizing:border-box; min-height:30px; padding:5px 0; border-top:5px solid"></div>
+  <div style="font-size:0; line-height:0">
+    <span id="ib" style="display:inline-block; box-sizing:border-box; width:100px; height:30px; padding:5px; border:2px solid"></span>
+  </div>
+  <div id="flexbb" style="display:flex; width:300px; height:40px">
+    <div id="f1" style="box-sizing:border-box; width:100px; padding:0 10px; border:5px solid; flex-shrink:0"></div>
+    <div id="f2" style="box-sizing:border-box; flex:0 0 100px; padding:0 20px"></div>
+    <div id="f3" style="box-sizing:border-box; flex:1; padding:0 10px; height:20px; border-top:4px solid"></div>
+  </div>
+  <div id="flexcol" style="display:flex; flex-direction:column; width:100px">
+    <div id="c1" style="box-sizing:border-box; height:40px; padding:5px 0; border-bottom:10px solid"></div>
+    <div id="c2" style="box-sizing:border-box; height:calc(10px + 20%); padding-top:5px"></div>
+    <div id="c3" style="box-sizing:border-box; width:calc(50% + 10px); height:20px; padding:2px"></div>
+  </div>
+</body>

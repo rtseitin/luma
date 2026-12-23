@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Script</title>
+  <style>
+    body { font-family: sans-serif; margin: 2em; }
+    button { font-size: 1em; padding: 0.3em 0.8em; }
+    #count { font-weight: bold; color: rebeccapurple; }
+    .done { color: seagreen; }
+    li.odd { background: #f3f0fa; }
+  </style>
+</head>
+<body>
+  <h1 id="heading">This heading is replaced by script</h1>
+  <noscript><p>Scripts are off: nothing on this page will change.</p></noscript>
+
+  <p>Clicked <span id="count">0</span> times.</p>
+  <p>
+    <button id="more" type="button">Click me</button>
+    <button type="button" onclick="reset()">Reset</button>
+  </p>
+
+  <p id="timer">Waiting for a timer…</p>
+  <ul id="list"></ul>
+
+  <!-- An external script, then an inline one. Both run after parsing. -->
+  <script src="script.js"></script>
+  <script>
+    document.getElementById('heading').textContent = 'Hello from JavaScript';
+
+    document.getElementById('more').addEventListener('click', function () {
+      setCount(count + 1);
+    });
+
+    // `luma --time 1 -o page.png script.html` renders this timer's result.
+    setTimeout(function () {
+      var timer = document.getElementById('timer');
+      timer.textContent = 'The timer fired after half a second.';
+      timer.className = 'done';
+    }, 500);
+  </script>
+</body>
+</html>

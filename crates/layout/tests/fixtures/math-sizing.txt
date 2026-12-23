@@ -1,0 +1,24 @@
+Block <html> at (0,0) size 400x306
+  Block <body> at (0,0) size 400x306
+    Block <div#calc> at (0,0) size 380x26
+    Block <div#min> at (0,26) size 150x10
+    Block <div#max> at (0,36) size 200x10
+    Block <div#wrap> at (0,46) size 200x15
+      Block <div#minpct> at (0,46) size 200x10
+      Block <div#cm> at (55,56) size 90x5
+    Block <div#bb> at (25,76) size 150x20
+    Block <div#bbpct> at (50,111) size 110x10
+    Block <div#bbtiny> at (20,121) size 0x10
+    Block <div#bbmax> at (10,131) size 80x10
+    Block <div#bbminh> at (0,151) size 400x15
+    Block <div> at (0,171) size 400x30
+      Line at (0,171) size 400x30
+        InlineBlock <span#ib> at (7,178) size 86x16
+    Flex <div#flexbb> at (0,201) size 300x40
+      Block <div#f1> at (15,206) size 70x30
+      Block <div#f2> at (120,201) size 60x40
+      Block <div#f3> at (210,205) size 80x16
+    Flex <div#flexcol> at (0,241) size 100x65
+      Block <div#c1> at (0,246) size 100x20
+      Block <div#c2> at (0,286) size 100x0
+      Block <div#c3> at (2,288) size 56x16

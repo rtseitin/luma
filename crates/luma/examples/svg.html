@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>SVG</title>
+  <style>
+    body { margin: 0; padding: 24px; font-family: sans-serif; line-height: 1.5;
+           background: #fafafa; color: #222 }
+    main { max-width: 640px; margin: 0 auto }
+    .note { color: #2980b9 }
+    .warn { color: #c0392b }
+    nav svg path { stroke: #8e44ad }
+    .badge { display: block; margin: 16px auto; width: 50%; height: auto }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>SVG</h1>
+    <p>An SVG file through <code>&lt;img&gt;</code>, at its own size and scaled
+    (vectors stay sharp at any size and on HiDPI screens):</p>
+    <p><img src="images/logo.svg" alt="logo"> <img src="images/logo.svg" width="60" alt="logo"></p>
+    <img class="badge" src="images/logo.svg" alt="logo">
+    <p class="note">Inline icons take the text colour through <code>currentColor</code>
+      <svg width="18" height="18" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="currentColor"/><path d="M12 7v6M12 16v1" stroke="white" stroke-width="2.5"/></svg>
+      and <span class="warn">this one is red
+      <svg width="18" height="18" viewBox="0 0 24 24"><path d="M12 3L22 21H2Z" fill="currentColor"/></svg></span>.</p>
+    <nav>Page stylesheets style inline SVG too:
+      <svg width="60" height="20" viewBox="0 0 60 20"><path d="M2 10 Q15 0 30 10 T58 10" fill="none" stroke="black" stroke-width="3" stroke-linecap="round"/></svg>
+    </nav>
+    <p>An icon file: <img src="images/icon.svg" alt="ok"> and the same at 48px:
+      <img src="images/icon.svg" width="48" alt="ok"></p>
+  </main>
+</body>
+</html>

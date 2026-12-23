@@ -1,0 +1,22 @@
+Block <html> at (0,0) size 400x290
+  Block <body> at (0,10) size 400x280
+    Block <div#cb> at (25,25) size 300x200
+      Block <div#tl> at (21,20) size 20x10
+      Block <div#br> at (309,220) size 20x10
+      Block <div#stretch> at (28,48) size 104x64
+      Block <div#center> at (150,105) size 50x40
+      Block <div#stf> at (291,115) size 44x6
+        Block <div> at (291,115) size 44x6
+      Block <div#stf2> at (265,125) size 80x6
+        Block <div> at (265,125) size 80x6
+      Block <div#pct> at (95,125) size 32x22
+      Block <div#minmax> at (15,165) size 100x12
+      Block <div#margins> at (235,175) size 100x4
+      Block <div#over> at (45,185) size 100x4
+      Block <div#bb> at (20,200) size 50x6
+      Block <div#nested> at (140,140) size 60x30
+        Block <div#inner> at (195,165) size 10x10
+    Block <div#rel> at (20,260) size 50x10
+    Block <div#relb> at (-5,255) size 50x10
+    Block <div#relpct> at (40,270) size 50x10
+    Block <div#after> at (0,280) size 400x10

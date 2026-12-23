@@ -1,0 +1,36 @@
+[package]
+name = "luma-js"
+description = "JavaScript for the Luma browser engine: DOM bindings over a pluggable script engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["v8"]
+# Run scripts with V8.
+v8 = ["dep:v8"]
+# Run scripts with Luma's own engine (`src/engine/luma.rs`). Takes
+# precedence over `v8` when both are enabled.
+luma-engine = []
+
+[dependencies]
+luma-dom.workspace = true
+luma-html.workspace = true
+luma-css.workspace = true
+luma-style.workspace = true
+luma-layout.workspace = true
+luma-text.workspace = true
+luma-loader.workspace = true
+url.workspace = true
+v8 = { workspace = true, optional = true }
+
+# The workspace's lints, except that unsafe code is denied rather than
+# forbidden: V8's module callbacks need two `unsafe` scope constructors
+# (see `src/engine/v8_modules.rs`), which that one file allows.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = "warn"

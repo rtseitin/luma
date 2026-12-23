@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<!-- Custom properties and var(). Switch theme by changing data-color-mode and
+     data-theme on <html> to "dark". -->
+<html data-color-mode=light data-theme=light>
+<title>Custom properties</title>
+<style>
+  :root {
+    --space-1: 4px; --space-2: 8px; --space-3: 16px;
+    --radius: 6px; --border-width: 1px;
+  }
+  [data-color-mode=light][data-theme=light] {
+    --bgColor-default: #ffffff; --bgColor-muted: #f6f8fa;
+    --fgColor-default: #1f2328; --fgColor-muted: #59636e;
+    --borderColor-default: #d1d9e0; --accent: #0969da;
+  }
+  [data-color-mode=dark][data-theme=dark] {
+    --bgColor-default: #0d1117; --bgColor-muted: #151b23;
+    --fgColor-default: #f0f6fc; --fgColor-muted: #9198a1;
+    --borderColor-default: #3d444d; --accent: #4493f8;
+  }
+  body {
+    margin: 0; padding: var(--space-3);
+    background-color: var(--bgColor-muted);
+    color: var(--fgColor-default);
+    font-family: var(--font-family, sans-serif);
+  }
+  .card {
+    background: var(--bgColor-default);
+    border: var(--border-width) solid var(--borderColor-default);
+    padding: var(--space-3) var(--space-3) var(--space-2);
+  }
+  .card h2 { margin: 0 0 var(--space-2); font-size: 18px; }
+  .card p { margin: 0 0 var(--space-2); color: var(--fgColor-muted); font-size: 13px; }
+  .bar { height: var(--space-2); background-color: var(--accent); margin-bottom: var(--space-3); }
+  .tags { display: flex; gap: var(--space-1); }
+  .tag {
+    padding: 2px var(--space-2); font-size: 12px;
+    border: 1px solid var(--accent); color: var(--accent);
+  }
+  .card p.broken { color: var(--undefined-color); }
+</style>
+<body>
+  <div class="card">
+    <div class="bar"></div>
+    <h2>Themed card</h2>
+    <p>Every colour and spacing step comes from a custom property.</p>
+    <p class="broken">An undefined var() makes this colour unset: it inherits.</p>
+    <div class="tags"><span class="tag">css</span><span class="tag">variables</span></div>
+  </div>
+</body>
+</html>

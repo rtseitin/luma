@@ -26,6 +26,7 @@ struct Case {
     file: String,
     line: usize,
     data: String,
+    scripting: bool,
     expected: String,
 }
 
@@ -42,12 +43,14 @@ fn parse_dat(file: &str, src: &str) -> Vec<Case> {
         let mut data: Vec<&str> = Vec::new();
         let mut document: Vec<&str> = Vec::new();
         let mut skip = false;
+        let mut scripting = false;
 
         while let Some(&(_, l)) = lines.peek() {
             if l == "#data" {
                 break;
             }
             if let Some(name) = l.strip_prefix('#') {
+                scripting |= name == "script-on";
                 section = match name {
                     "errors" | "new-errors" | "document" | "script-on" | "script-off" => name,
                     "document-fragment" => {
@@ -82,6 +85,7 @@ fn parse_dat(file: &str, src: &str) -> Vec<Case> {
             file: file.to_owned(),
             line: start_line,
             data: data.join("\n"),
+            scripting,
             expected,
         });
     }
@@ -106,7 +110,7 @@ fn tree_construction_fixtures() {
         let src = fs::read_to_string(&path).unwrap();
         for case in parse_dat(&file, &src) {
             total += 1;
-            let doc = luma_html::parse(&case.data);
+            let doc = luma_html::parse_with_errors(&case.data, case.scripting).0;
             let dump = doc.dump();
             let actual = dump.strip_prefix("#document\n").unwrap_or(&dump);
             if actual != case.expected {

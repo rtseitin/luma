@@ -1,6 +1,6 @@
 //! Rectangles and length sanitising.
 
-use luma_style::{Edges, LengthPct, MaxSize, Size};
+use luma_style::{BoxSizing, ComputedStyle, Edges, LengthPct, MaxSize, Size};
 
 /// Lengths are clamped to this magnitude in pixels, so that sums of
 /// absurd style values stay finite.
@@ -102,8 +102,8 @@ pub(crate) fn resolve_size_indefinite(v: Size, container: Option<f32>) -> Option
     match (v, container) {
         (Size::Auto, _) => None,
         (Size::Length(LengthPct::Px(px)), _) => Some(sanitize(px)),
-        (Size::Length(l @ LengthPct::Percent(_)), Some(c)) => Some(resolve_lp(l, c)),
-        (Size::Length(LengthPct::Percent(_)), None) => None,
+        (Size::Length(l), Some(c)) => Some(resolve_lp(l, c)),
+        (Size::Length(_), None) => None,
     }
 }
 
@@ -113,8 +113,8 @@ pub(crate) fn resolve_max(v: MaxSize, container: Option<f32>) -> Option<f32> {
     match (v, container) {
         (MaxSize::None, _) => None,
         (MaxSize::Length(LengthPct::Px(px)), _) => Some(sanitize(px)),
-        (MaxSize::Length(l @ LengthPct::Percent(_)), Some(c)) => Some(resolve_lp(l, c)),
-        (MaxSize::Length(LengthPct::Percent(_)), None) => None,
+        (MaxSize::Length(l), Some(c)) => Some(resolve_lp(l, c)),
+        (MaxSize::Length(_), None) => None,
     }
 }
 
@@ -140,6 +140,33 @@ pub(crate) fn resolve_edges(e: &Edges<LengthPct>, container_width: f32) -> Edges
         bottom: resolve_lp(e.bottom, container_width).max(0.0),
         left: resolve_lp(e.left, container_width).max(0.0),
     }
+}
+
+/// The horizontal and vertical padding plus border that `width`,
+/// `height` and their minimums and maximums include: both zero for
+/// `box-sizing: content-box`. Percentage padding is of `cb_width`.
+pub(crate) fn box_sizing_edges(style: &ComputedStyle, cb_width: f32) -> (f32, f32) {
+    if style.box_sizing == BoxSizing::ContentBox {
+        return (0.0, 0.0);
+    }
+    let p = resolve_edges(&style.padding, cb_width);
+    let b = border_edges(&style.border_width);
+    (
+        p.left + p.right + b.left + b.right,
+        p.top + p.bottom + b.top + b.bottom,
+    )
+}
+
+/// Convert a resolved `width`/`height`/`min-*`/`max-*` to a content size
+/// by removing the `edges` from [`box_sizing_edges`], floored at zero.
+pub(crate) fn content_size(v: Option<f32>, edges: f32) -> Option<f32> {
+    v.map(|v| {
+        if edges == 0.0 {
+            v
+        } else {
+            (v - edges).max(0.0)
+        }
+    })
 }
 
 /// Border widths, sanitised and non-negative.

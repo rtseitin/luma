@@ -1,0 +1,44 @@
+Block <html> at (0,0) size 400x224
+  Block <body> at (0,0) size 400x174
+    Block <div#c1> at (5,5) size 200x54
+      Block <div#f1> at (5,5) size 50x60
+      Block <div#p1> at (28,8) size 174x48
+        Block <div#p2> at (28,16) size 174x20
+          Line at (55,16) size 147x10
+            InlineBlock <i#a1> at (55,16) size 30x10
+            Text " " at (85,21) size 4x0 baseline=21
+            InlineBlock <i#a2> at (89,16) size 30x10
+            Text " " at (119,21) size 4x0 baseline=21
+            InlineBlock <i#a3> at (123,16) size 30x10
+            Text " " at (153,21) size 4x0 baseline=21
+            InlineBlock <i#a4> at (157,16) size 30x10
+          Line at (55,26) size 147x10
+            InlineBlock <i#a5> at (55,26) size 30x10
+        Block <div#p3> at (28,36) size 174x10
+          Line at (55,36) size 147x10
+            InlineBlock <i#a6> at (138,36) size 30x10
+            Text " " at (168,41) size 4x0 baseline=41
+            InlineBlock <i#a7> at (172,36) size 30x10
+        Block <div#p4> at (28,46) size 174x10
+          Line at (55,46) size 147x10
+            InlineBlock <i#a8> at (113.5,46) size 30x10
+    Block <div#c2> at (0,74) size 200x50
+      Block <div#f2> at (0,74) size 50x20
+      Block <div#q1> at (0,94) size 200x10
+      Block <div#q2> at (0,114) size 200x10
+    Flex <div#c3> at (0,124) size 200x30
+      Block <div#r1> at (0,124) size 100x30
+        Block <div#f3> at (70,124) size 30x30
+        Line at (0,124) size 70x10
+          InlineBlock <i#a9> at (0,124) size 30x10
+      Block <div#r2> at (100,124) size 20x5
+    Block <div#c4> at (0,154) size 200x0
+      Block <div#t1> at (0,154) size 50x20
+      Block <div#t2> at (0,174) size 50x30
+      Block <div#t3> at (20,204) size 180x10
+    Block <div#c5> at (0,154) size 100x20
+      Block <span#f6> at (0,204) size 20x20
+      Line at (50,154) size 50x10
+        InlineBlock <i#b1> at (50,154) size 30x10
+      Line at (50,164) size 50x10
+        InlineBlock <i#b2> at (50,164) size 30x10

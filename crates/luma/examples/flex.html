@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en" style="height: 100%">
+<head>
+  <meta charset="utf-8">
+  <title>Flexbox</title>
+  <style>
+    body { margin: 0; min-height: 100%; display: flex; flex-direction: column;
+           font-family: sans-serif; line-height: 1.5; background: #fafafa; color: #222 }
+    nav { display: flex; align-items: center; gap: 16px; padding: 8px 24px;
+          background: #2c3e50; color: white }
+    nav .logo { width: 28px; height: 28px; background: #e67e22 }
+    nav .brand { margin-right: auto; font-weight: bold }
+    nav a { color: #ecf0f1 }
+    nav .button { color: #2c3e50; background: #ecf0f1; padding: 2px 12px }
+    main { flex: 1; max-width: 720px; width: 100%; margin: 0 auto; padding: 0 24px }
+    h2 { font-size: 18px; margin: 24px 0 8px }
+    .stage { display: flex; justify-content: center; align-items: center; height: 180px;
+             background: #ecf0f1 }
+    .card { display: flex; flex-direction: column; gap: 6px; width: 220px; padding: 16px;
+            background: white; border: 1px solid #bdc3c7 }
+    .card .image { height: 60px; background: #3498db }
+    .card small { color: #7f8c8d }
+    .columns { display: flex; gap: 12px }
+    .columns > div { flex: 1; padding: 12px; color: white }
+    .tags { display: flex; flex-wrap: wrap; gap: 8px 6px }
+    .tags span { background: #d6eaf8; color: #1b4f72; padding: 0 8px; border: 1px solid #5dade2 }
+    .row { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap }
+    .row > div { padding: 4px 8px; background: #fdebd0 }
+    .order { display: flex; gap: 8px }
+    .order > div { width: 40px; padding: 4px; text-align: center; background: #d5f5e3 }
+    footer { display: flex; justify-content: space-between; padding: 12px 24px;
+             background: #2c3e50; color: white }
+  </style>
+</head>
+<body>
+  <nav>
+    <div class="logo"></div>
+    <span class="brand">Luma</span>
+    <a href="#">Docs</a>
+    <a href="#">Blog</a>
+    <span class="button">Sign in</span>
+  </nav>
+
+  <main>
+    <h2>Navigation bar</h2>
+    <p>Above: the logo and name sit on the left; <code>margin-right: auto</code>
+      on the name pushes the links to the right.</p>
+
+    <h2>A centred card</h2>
+    <div class="stage">
+      <div class="card">
+        <div class="image"></div>
+        <b>Centred card</b>
+        <small>justify-content and align-items: center</small>
+      </div>
+    </div>
+
+    <h2>Three equal columns</h2>
+    <div class="columns">
+      <div style="background: #c0392b">flex: 1</div>
+      <div style="background: #d68910">flex: 1, with a good deal more text in it than its neighbours</div>
+      <div style="background: #229954">flex: 1</div>
+    </div>
+
+    <h2>Wrapping tags with gap</h2>
+    <div class="tags">
+      <span>rust</span><span>browser-engine</span><span>css</span><span>flexbox</span>
+      <span>layout</span><span>html5</span><span>rendering</span><span>tiny-skia</span>
+      <span>fonts</span><span>a-rather-long-tag-name</span><span>png</span><span>svg</span>
+    </div>
+
+    <h2>Baseline alignment and inline-flex</h2>
+    <div class="row">
+      <div style="font-size: 12px">small</div>
+      <div style="font-size: 28px">Large</div>
+      <div style="font-size: 16px; padding-top: 20px">padded</div>
+    </div>
+    <p>Text with an <span style="display: inline-flex; gap: 4px; background: #e8daef; padding: 0 4px"><b>inline</b><i>flex</i></span>
+      box sitting on its baseline.</p>
+
+    <h2>order and row-reverse</h2>
+    <div class="order">
+      <div style="order: 3">1</div><div>2</div><div style="order: -1">3</div><div>4</div>
+    </div>
+    <div class="order" style="flex-direction: row-reverse; margin-top: 8px">
+      <div>1</div><div>2</div><div>3</div><div>4</div>
+    </div>
+  </main>
+
+  <footer>
+    <span>Sticky footer: the body is a column and main has flex: 1</span>
+    <span>Luma</span>
+  </footer>
+</body>
+</html>

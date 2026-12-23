@@ -1,0 +1,16 @@
+Block <html> at (0,0) size 400x35
+  Block <body> at (0,0) size 400x35
+    Flex <div#f1.f> at (0,0) size 300x10
+      Block <div#a1> at (0,0) size 40x10
+      Block <div#c1.c::before> at (45,0) size 7x10
+      Block <div#a2> at (57,0) size 40x10
+      Block <div#a3> at (102,0) size 40x10
+      Block <div#a4> at (147,0) size 40x10
+    Grid <div#g1.g> at (0,10) size 400x10
+      Block <div#b1> at (0,10) size 50x5
+      Block <div#b2> at (50,10) size 50x5
+      Block <div#b3> at (100,10) size 50x5
+      Block <div#b4> at (0,15) size 50x5
+    Block <div#p1> at (0,20) size 200x15
+      Line at (0,20) size 200x15
+        InlineBlock <i#t1> at (0,20) size 20x10

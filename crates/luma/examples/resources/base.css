@@ -1,0 +1,4 @@
+@import "theme.css" layer(theme);
+@import url("print.css") print;
+body { margin: 16px; font-family: sans-serif }
+.imported { color: rgb(1, 2, 3) }

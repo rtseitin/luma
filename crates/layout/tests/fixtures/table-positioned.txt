@@ -1,0 +1,26 @@
+Block <html> at (0,0) size 400x30
+  Block <body> at (0,0) size 400x30
+    TableWrapper <table#t1> at (10,5) size 30x10
+      Block <table#t1> at (10,5) size 30x10
+        Block <tbody> at (10,5) size 30x10
+          Block <tr> at (10,5) size 30x10
+            Block <td#a1> at (10,5) size 30x10
+              Line at (10,5) size 30x10
+                InlineBlock <i> at (10,5) size 30x10
+                Block <div#abs> at (10,25) size 5x5
+    Block <div#cb> at (0,10) size 300x10
+      TableWrapper <table#t2> at (253,63) size 34x14
+        Block <table#t2> at (253,63) size 34x14
+          Block <tbody> at (255,65) size 30x10
+            Block <tr> at (255,65) size 30x10
+              Block <td#b1> at (255,65) size 30x10
+                Line at (255,65) size 30x10
+                  InlineBlock <i> at (255,65) size 30x10
+    TableWrapper <table#t3> at (370,20) size 30x10
+      Block <table#t3> at (370,20) size 30x10
+        Block <tbody> at (370,20) size 30x10
+          Block <tr> at (370,20) size 30x10
+            Block <td#c1> at (370,20) size 30x10
+              Line at (370,20) size 30x10
+                InlineBlock <i> at (370,20) size 30x10
+    Block <div#d1> at (0,20) size 370x10

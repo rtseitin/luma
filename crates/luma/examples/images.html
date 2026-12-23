@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Images</title>
+  <style>
+    body { margin: 0; padding: 24px; font-family: sans-serif; line-height: 1.5;
+           background: #fafafa; color: #222 }
+    main { max-width: 640px; margin: 0 auto }
+    .hero { display: block; max-width: 100%; height: auto; margin: 0 auto 16px auto;
+            border: 4px solid #2c3e50 }
+    .row { background: #fdebd0; padding: 8px }
+    .framed { padding: 6px; border: 2px dashed #8e44ad; background: white }
+    figure { margin: 16px 0 }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Images</h1>
+    <img class="hero" src="images/landscape.jpg" alt="A landscape">
+    <p>
+      Images sit on the text baseline like this
+      <img src="images/checker.png" alt="checker"> small icon, and wrap
+      between words like any other inline content.
+    </p>
+    <p class="row">
+      Intrinsic size: <img src="images/gradient.png" alt="gradient">
+      width attribute only: <img src="images/gradient.png" width="60" alt="gradient">
+      both attributes: <img src="images/gradient.png" width="60" height="60" alt="gradient">
+    </p>
+    <p>
+      Translucent PNG over a coloured background:
+      <span style="display:inline-block; background:#e74c3c; padding:4px"><img src="images/dot.png" alt="dot"></span>
+      and with padding and a border:
+      <img class="framed" src="images/dot.png" alt="dot">
+    </p>
+    <figure>
+      Broken image, showing its alt text:
+      <img src="images/does-not-exist.png" alt="[missing picture]">
+    </figure>
+  </main>
+</body>
+</html>

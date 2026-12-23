@@ -1,0 +1,29 @@
+Block <html> at (0,0) size 400x304
+  Block <body> at (0,0) size 400x304
+    Block <div#block> at (5,5) size 390x50
+      Block <div> at (5,5) size 390x20
+      Block <div#s1> at (5,35) size 30x5
+      Block <div#s2> at (50,35) size 30x5
+      Block <div> at (5,35) size 390x20
+      Block <div#s3> at (5,0) size 30x5
+    Block <div#inl> at (7,60) size 393x20
+      Line at (7,60) size 393x20
+        InlineBlock <span> at (7,68) size 40x12
+        Block <span#s4> at (47,60) size 8x8
+        InlineBlock <span> at (47,60) size 20x20
+    Flex <div#flex> at (4,84) size 392x30
+      Block <div> at (4,84) size 60x30
+      Block <div#s5> at (4,84) size 10x10
+      Block <div#s6> at (350,104.2) size 10x10
+    Block <div#pct> at (13,131) size 200x100
+      Block <div#p1> at (25,133) size 176x96
+    Block <div#outer> at (20,244) size 380x40
+      Block <div> at (26,250) size 368x12
+        Block <div> at (32,256) size 356x0
+          Block <div#deep> at (24,247) size 5x5
+    Block <div#abscb> at (30,284) size 370x20
+      Block <div> at (30,284) size 370x10
+      AnonymousBlock at (30,294) size 370x10
+        Line at (30,294) size 370x10
+          InlineBlock <span#ispan> at (45,294) size 50x10
+            Block <span#s7> at (45,294) size 6x6

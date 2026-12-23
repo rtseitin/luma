@@ -3,16 +3,52 @@
 use luma_css::{AttrOp, AttrSelector, Combinator, Compound, PseudoClass, Selector, SimpleSelector};
 use luma_dom::{Document, Element, NodeId};
 
-/// Does `element` match `selector`?
+/// Which elements are hovered, active, and focused, for `:hover`,
+/// `:active`, `:focus` and `:focus-within`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ElementState {
+    /// The element under the pointer; it and its ancestors match `:hover`.
+    pub hover: Option<NodeId>,
+    /// The element being pressed; it and its ancestors match `:active`.
+    pub active: Option<NodeId>,
+    /// The focused element: it matches `:focus`, and it and its ancestors
+    /// `:focus-within`.
+    pub focus: Option<NodeId>,
+}
+
+impl ElementState {
+    fn chain_contains(doc: &Document, target: Option<NodeId>, node: NodeId) -> bool {
+        target.is_some_and(|t| t == node || doc.ancestors(t).any(|a| a == node))
+    }
+}
+
+/// Does `element` match `selector`, with nothing hovered, active, or
+/// focused?
 ///
 /// Pseudo-elements are ignored: a selector with `::before` matches the
 /// originating element.
 pub fn matches_selector(doc: &Document, element: NodeId, selector: &Selector) -> bool {
-    matches_from(doc, element, selector, 0)
+    matches_from(doc, element, selector, 0, &ElementState::default())
 }
 
-fn matches_from(doc: &Document, node: NodeId, sel: &Selector, idx: usize) -> bool {
-    if !matches_compound(doc, node, &sel.compounds[idx]) {
+/// [`matches_selector`] with interaction `state`.
+pub fn matches_selector_in(
+    doc: &Document,
+    element: NodeId,
+    selector: &Selector,
+    state: &ElementState,
+) -> bool {
+    matches_from(doc, element, selector, 0, state)
+}
+
+fn matches_from(
+    doc: &Document,
+    node: NodeId,
+    sel: &Selector,
+    idx: usize,
+    state: &ElementState,
+) -> bool {
+    if !matches_compound(doc, node, &sel.compounds[idx], state) {
         return false;
     }
     if idx + 1 == sel.compounds.len() {
@@ -20,25 +56,27 @@ fn matches_from(doc: &Document, node: NodeId, sel: &Selector, idx: usize) -> boo
     }
     match sel.combinators[idx] {
         Combinator::Child => {
-            parent_element(doc, node).is_some_and(|p| matches_from(doc, p, sel, idx + 1))
+            parent_element(doc, node).is_some_and(|p| matches_from(doc, p, sel, idx + 1, state))
         }
         Combinator::Descendant => {
             let mut cur = parent_element(doc, node);
             while let Some(p) = cur {
-                if matches_from(doc, p, sel, idx + 1) {
+                if matches_from(doc, p, sel, idx + 1, state) {
                     return true;
                 }
                 cur = parent_element(doc, p);
             }
             false
         }
-        Combinator::NextSibling => {
-            prev_element_sibling(doc, node).is_some_and(|s| matches_from(doc, s, sel, idx + 1))
+        Combinator::Part => {
+            shadow_host(doc, node).is_some_and(|h| matches_from(doc, h, sel, idx + 1, state))
         }
+        Combinator::NextSibling => prev_element_sibling(doc, node)
+            .is_some_and(|s| matches_from(doc, s, sel, idx + 1, state)),
         Combinator::SubsequentSibling => {
             let mut cur = prev_element_sibling(doc, node);
             while let Some(s) = cur {
-                if matches_from(doc, s, sel, idx + 1) {
+                if matches_from(doc, s, sel, idx + 1, state) {
                     return true;
                 }
                 cur = prev_element_sibling(doc, s);
@@ -48,24 +86,35 @@ fn matches_from(doc: &Document, node: NodeId, sel: &Selector, idx: usize) -> boo
     }
 }
 
-fn matches_compound(doc: &Document, node: NodeId, compound: &Compound) -> bool {
+fn matches_compound(
+    doc: &Document,
+    node: NodeId,
+    compound: &Compound,
+    state: &ElementState,
+) -> bool {
     let Some(el) = doc.element(node) else {
         return false;
     };
     compound
         .parts
         .iter()
-        .all(|p| matches_simple(doc, node, el, p))
+        .all(|p| matches_simple(doc, node, el, p, state))
 }
 
-fn matches_simple(doc: &Document, node: NodeId, el: &Element, simple: &SimpleSelector) -> bool {
+fn matches_simple(
+    doc: &Document,
+    node: NodeId,
+    el: &Element,
+    simple: &SimpleSelector,
+    state: &ElementState,
+) -> bool {
     match simple {
         SimpleSelector::Universal => true,
         SimpleSelector::Type(t) => el.name == *t,
         SimpleSelector::Id(id) => el.id() == Some(id.as_str()),
         SimpleSelector::Class(c) => el.has_class(c),
         SimpleSelector::Attribute(a) => matches_attr(el, a),
-        SimpleSelector::PseudoClass(pc) => matches_pseudo(doc, node, el, pc),
+        SimpleSelector::PseudoClass(pc) => matches_pseudo(doc, node, el, pc, state),
     }
 }
 
@@ -96,7 +145,13 @@ fn matches_attr(el: &Element, a: &AttrSelector) -> bool {
     }
 }
 
-fn matches_pseudo(doc: &Document, node: NodeId, el: &Element, pc: &PseudoClass) -> bool {
+fn matches_pseudo(
+    doc: &Document,
+    node: NodeId,
+    el: &Element,
+    pc: &PseudoClass,
+    state: &ElementState,
+) -> bool {
     match pc {
         PseudoClass::Root => parent_element(doc, node).is_none(),
         PseudoClass::Empty => doc
@@ -117,15 +172,42 @@ fn matches_pseudo(doc: &Document, node: NodeId, el: &Element, pc: &PseudoClass) 
         PseudoClass::NthLastChild(n) => n.matches(child_index(doc, node, true)),
         PseudoClass::NthOfType(n) => n.matches(sibling_index(doc, node, &el.name, false)),
         PseudoClass::NthLastOfType(n) => n.matches(sibling_index(doc, node, &el.name, true)),
-        PseudoClass::Not(list) => !list.iter().any(|s| matches_selector(doc, node, s)),
+        PseudoClass::Not(list) => !list.iter().any(|s| matches_from(doc, node, s, 0, state)),
         PseudoClass::Is(list) | PseudoClass::Where(list) => {
-            list.iter().any(|s| matches_selector(doc, node, s))
+            list.iter().any(|s| matches_from(doc, node, s, 0, state))
         }
+        PseudoClass::Has(list) => list
+            .iter()
+            .any(|(combinator, s)| matches_has(doc, node, *combinator, s, state)),
         PseudoClass::Link | PseudoClass::AnyLink => {
             matches!(el.name.as_str(), "a" | "area") && el.has_attr("href")
         }
-        PseudoClass::Visited | PseudoClass::Hover | PseudoClass::Active | PseudoClass::Focus => {
-            false
+        PseudoClass::Visited => false,
+        PseudoClass::Hover => ElementState::chain_contains(doc, state.hover, node),
+        PseudoClass::Active => ElementState::chain_contains(doc, state.active, node),
+        PseudoClass::Focus => state.focus == Some(node),
+        PseudoClass::FocusWithin => ElementState::chain_contains(doc, state.focus, node),
+        PseudoClass::Never => false,
+        PseudoClass::Defined => true,
+        PseudoClass::Required => is_input(el) && el.has_attr("required"),
+        PseudoClass::Optional => is_input(el) && !el.has_attr("required"),
+        PseudoClass::PlaceholderShown => {
+            el.attr("placeholder").is_some_and(|p| !p.is_empty())
+                && match el.name.as_str() {
+                    "input" => el.attr("value").is_none_or(str::is_empty),
+                    "textarea" => doc.text_content(node).is_empty(),
+                    _ => false,
+                }
+        }
+        PseudoClass::Lang(langs) => {
+            let lang = inherited_attr(doc, node, "lang").to_ascii_lowercase();
+            langs.iter().any(|l| {
+                lang.strip_prefix(l.as_str())
+                    .is_some_and(|rest| !l.is_empty() && (rest.is_empty() || rest.starts_with('-')))
+            })
+        }
+        PseudoClass::Dir(rtl) => {
+            inherited_attr(doc, node, "dir").eq_ignore_ascii_case("rtl") == *rtl
         }
         PseudoClass::Enabled => is_form_control(el) && !el.has_attr("disabled"),
         PseudoClass::Disabled => is_form_control(el) && el.has_attr("disabled"),
@@ -138,6 +220,51 @@ fn matches_pseudo(doc: &Document, node: NodeId, el: &Element, pc: &PseudoClass) 
     }
 }
 
+/// Whether some element related to `node` through `combinator` matches
+/// `sel`, for `:has()`. The rest of `sel` (left of its subject) is
+/// matched as usual rather than anchored at `node`, which can only
+/// over-match selectors that reach outside it.
+fn matches_has(
+    doc: &Document,
+    node: NodeId,
+    combinator: Combinator,
+    sel: &Selector,
+    state: &ElementState,
+) -> bool {
+    let test = |n: NodeId| doc[n].is_element() && matches_from(doc, n, sel, 0, state);
+    let siblings_after = || {
+        std::iter::successors(next_element_sibling(doc, node), |&s| {
+            next_element_sibling(doc, s)
+        })
+    };
+    let deep = sel.compounds.len() > 1;
+    match combinator {
+        Combinator::Child if deep => doc.descendants(node).any(test),
+        Combinator::Child => doc.children(node).any(test),
+        Combinator::Descendant => doc.descendants(node).any(test),
+        Combinator::NextSibling => next_element_sibling(doc, node)
+            .is_some_and(|s| test(s) || (deep && doc.descendants(s).any(test))),
+        // `:has(::part())` is invalid.
+        Combinator::Part => false,
+        Combinator::SubsequentSibling => {
+            siblings_after().any(|s| test(s) || (deep && doc.descendants(s).any(test)))
+        }
+    }
+}
+
+/// The value of attribute `name` on `node` or its nearest ancestor that
+/// has it; empty if none does.
+fn inherited_attr<'d>(doc: &'d Document, node: NodeId, name: &str) -> &'d str {
+    std::iter::once(node)
+        .chain(doc.ancestors(node))
+        .find_map(|n| doc.element(n)?.attr(name))
+        .unwrap_or("")
+}
+
+fn is_input(el: &Element) -> bool {
+    matches!(el.name.as_str(), "input" | "select" | "textarea")
+}
+
 fn is_form_control(el: &Element) -> bool {
     matches!(
         el.name.as_str(),
@@ -146,6 +273,15 @@ fn is_form_control(el: &Element) -> bool {
 }
 
 /// Parent, if it is an element (not the document root).
+/// The host of the shadow tree `node` is in, if it is in one.
+pub(crate) fn shadow_host(doc: &Document, node: NodeId) -> Option<NodeId> {
+    let is_root = |n: &NodeId| {
+        let el = doc.element(*n);
+        el.is_some_and(|e| e.name == luma_dom::SHADOW_ROOT)
+    };
+    doc.get(doc.ancestors(node).find(is_root)?).parent()
+}
+
 fn parent_element(doc: &Document, node: NodeId) -> Option<NodeId> {
     doc[node].parent().filter(|&p| doc[p].is_element())
 }
@@ -344,6 +480,23 @@ mod tests {
         assert_eq!(query(DOC, ":disabled"), ["input#m"]);
         assert_eq!(query(DOC, "input:enabled"), ["input#l"]);
         assert_eq!(query(DOC, "p:enabled"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn has_matches_relative_selectors() {
+        assert_eq!(query(DOC, "p:has(span)"), ["p#c"]);
+        assert_eq!(query(DOC, "div:has(> ul > li.x)"), ["div#a"]);
+        assert_eq!(query(DOC, "ul:has(> :nth-child(4))"), ["ul#e"]);
+        assert_eq!(query(DOC, "li:has(+ .x)"), ["li#f"]);
+        assert_eq!(query(DOC, "li:has(~ #i)"), ["li#f", "li#g", "li#h"]);
+        assert_eq!(query(DOC, "p:has(> li)"), Vec::<String>::new());
+        assert_eq!(query(DOC, "ul:not(:has(span))"), ["ul#e"]);
+        // Invalid inside: the whole selector is.
+        assert!(
+            luma_css::parse_stylesheet("a:has() {} b:has(::before) {}")
+                .rules
+                .is_empty()
+        );
     }
 
     #[test]

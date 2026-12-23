@@ -56,6 +56,148 @@ fn every_example_runs_cleanly() {
     assert!(count >= 4);
 }
 
+#[cfg(all(feature = "js-v8", not(feature = "js-luma")))]
+#[test]
+fn scripts_change_what_is_dumped_and_rendered() {
+    let page = example("script.html");
+    let o = luma(&["--headless", "--dump-dom", &page]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert_eq!(stderr(&o), "");
+    let dom = stdout(&o);
+    // The inline script's change, and the external script's list.
+    assert!(dom.contains("\"Hello from JavaScript\""), "{dom}");
+    assert!(dom.contains("\"Stage 5: script\""), "{dom}");
+    // The timer is half a second away.
+    assert!(dom.contains("\"Waiting for a timer…\""), "{dom}");
+    let later = stdout(&luma(&["--headless", "--dump-dom", "--time", "1", &page]));
+    assert!(
+        later.contains("\"The timer fired after half a second.\""),
+        "{later}"
+    );
+
+    // `<noscript>` is hidden with script and shown without.
+    let layout = stdout(&luma(&["--headless", "--dump-layout", &page]));
+    assert!(!layout.contains("Scripts are off"), "{layout}");
+    let o = luma(&[
+        "--headless",
+        "--no-script",
+        "--dump-dom",
+        "--dump-layout",
+        &page,
+    ]);
+    let plain = stdout(&o);
+    assert!(
+        plain.contains("\"This heading is replaced by script\""),
+        "{plain}"
+    );
+    assert!(!plain.contains("Stage 5"), "{plain}");
+    assert!(plain.contains("Scripts are off"), "{plain}");
+}
+
+#[cfg(all(feature = "js-v8", not(feature = "js-luma")))]
+#[test]
+fn script_errors_are_reported_and_the_page_still_renders() {
+    let dir = temp_dir("script-errors");
+    let page = dir.join("page.html");
+    std::fs::write(
+        &page,
+        "<p id=p>before</p><script>console.log('one'); nope();</script>\
+         <script src='missing.js'></script>\
+         <script>document.getElementById('p').textContent = 'after';</script>",
+    )
+    .unwrap();
+    let o = luma(&["--headless", "--dump-dom", page.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(stdout(&o).contains("\"after\""), "{}", stdout(&o));
+    let err = stderr(&o);
+    assert!(err.contains("luma: console: one"), "{err}");
+    assert!(
+        err.contains("Uncaught ReferenceError: nope is not defined"),
+        "{err}"
+    );
+    assert!(err.contains("missing.js"), "{err}");
+}
+
+#[test]
+fn color_scheme_flag_switches_prefers_color_scheme() {
+    let page = example("color-scheme.html");
+    let light = stdout(&luma(&["--headless", "--dump-style", &page]));
+    assert!(
+        line_for(&light, "<body").contains(" background-color=#ffffff "),
+        "{light}"
+    );
+    let dark = luma(&[
+        "--headless",
+        "--dump-style",
+        "--color-scheme",
+        "dark",
+        &page,
+    ]);
+    assert!(dark.status.success(), "{}", stderr(&dark));
+    let dark = stdout(&dark);
+    let body = line_for(&dark, "<body");
+    assert!(body.contains(" background-color=#0d1117 "), "{body}");
+    assert!(body.contains(" margin=0 "), "layered reset applies: {body}");
+    let bad = luma(&["--headless", "--color-scheme", "sepia", &page]);
+    assert!(!bad.status.success());
+}
+
+#[test]
+fn imports_web_fonts_data_urls_and_srcset() {
+    let page = example("resources.html");
+    let text = stdout(&luma(&["--headless", "--dump-text", &page]));
+    assert!(text.contains("\"Web font\" font=\"Brand Mono\""), "{text}");
+    let style = stdout(&luma(&["--headless", "--dump-style", &page]));
+    assert!(
+        line_for(&style, "<body").contains(" margin=16 "),
+        "imported: {style}"
+    );
+    assert!(
+        style.contains("color=#010203"),
+        "unlayered beats the layer; print skipped"
+    );
+    let layout = stdout(&luma(&["--headless", "--dump-layout", &page]));
+    assert!(layout.contains("Image <img#dot>"), "{layout}");
+    assert!(
+        layout.contains("Image <img#hi>") && layout.contains("intrinsic 40x20"),
+        "a 2x source lays out at half size: {layout}"
+    );
+}
+
+#[test]
+fn time_flag_picks_the_moment_animations_show() {
+    let page = example("animations.html");
+    let dir = temp_dir("time");
+    // The fading box: transparent at 0s, solid orange once finished.
+    let pixel = |t: &str| {
+        let out = dir.join(format!("t{t}.png"));
+        let o = luma(&[
+            "--headless",
+            "--viewport",
+            "400x300",
+            "--time",
+            t,
+            "-o",
+            out.to_str().unwrap(),
+            &page,
+        ]);
+        assert!(o.status.success(), "{}", stderr(&o));
+        luma_paint::Canvas::read_png(&out)
+            .unwrap()
+            .pixel(50, 190)
+            .unwrap()
+    };
+    assert_eq!(pixel("0"), [255, 255, 255, 255]);
+    assert_eq!(pixel("5"), [0xf3, 0x9c, 0x12, 255]);
+    let mid = pixel("1");
+    assert!(mid[2] < 255 && mid[2] > 0x12, "partly faded in: {mid:?}");
+    assert!(
+        !luma(&["--headless", "--time", "soon", &page])
+            .status
+            .success()
+    );
+}
+
 fn temp_dir(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("cli-{name}"));
     std::fs::create_dir_all(&dir).unwrap();
@@ -271,8 +413,149 @@ fn dump_layout_prints_boxes() {
 }
 
 #[test]
+fn flex_example_lays_out_flex_boxes() {
+    let o = luma(&[
+        &example("flex.html"),
+        "--dump-layout",
+        "--viewport",
+        "800x600",
+    ]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    let out = stdout(&o);
+    assert!(out.contains("\n  Flex <body> at (0,0) size 800x"), "{out}");
+    assert!(out.contains("\n    Flex <nav> at "), "{out}");
+    assert!(out.contains("InlineFlex <span> at "), "{out}");
+    // The sticky footer ends at the bottom of the viewport.
+    let footer = line_for(&out, "Flex <footer>");
+    let y: f32 = footer
+        .split(" at (")
+        .nth(1)
+        .and_then(|r| r.split(',').nth(1))
+        .and_then(|v| v.split(')').next())
+        .and_then(|v| v.parse().ok())
+        .unwrap_or_else(|| panic!("{footer}"));
+    assert!(y > 100.0, "{footer}");
+}
+
+#[test]
+fn input_is_required_without_a_window() {
+    // The test harness's stdout is not a terminal, so these never open a
+    // window; without an input there is nothing to render or dump.
+    for args in [&[][..], &["--headless"], &["-o", "x.png"], &["--dump-dom"]] {
+        let o = luma(args);
+        assert_eq!(o.status.code(), Some(2), "{args:?}");
+        let err = stderr(&o);
+        assert!(
+            err.starts_with("luma: error: a document path or URL is required"),
+            "{args:?}: {err}"
+        );
+        assert_eq!(err.lines().count(), 1, "{err}");
+        assert!(o.stdout.is_empty());
+    }
+}
+
+#[test]
 fn bad_viewport_is_a_usage_error() {
     let o = luma(&[&example("hello.html"), "--viewport", "wide"]);
     assert!(!o.status.success());
     assert!(stderr(&o).contains("--viewport"));
+}
+
+/// Serve `routes` (path, status line, extra headers, body) over HTTP on
+/// localhost until the test process exits. Unknown paths get a 404.
+/// Returns the server's base URL.
+fn serve(routes: Vec<(&'static str, &'static str, &'static str, &'static str)>) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_line = String::new();
+            if reader.read_line(&mut request_line).is_err() {
+                continue;
+            }
+            let mut line = String::new();
+            while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                line.clear();
+            }
+            let path = request_line.split_whitespace().nth(1).unwrap_or("/");
+            let (status, headers, body) = routes
+                .iter()
+                .find(|r| r.0 == path)
+                .map_or(("404 Not Found", "", "missing"), |r| (r.1, r.2, r.3));
+            let mut out = stream;
+            let _ = write!(
+                out,
+                "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n{headers}\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    base
+}
+
+#[test]
+fn http_pages_load_stylesheets_relative_to_the_final_url() {
+    let base = serve(vec![
+        ("/start", "302 Found", "Location: /site/page.html\r\n", ""),
+        (
+            "/site/page.html",
+            "200 OK",
+            "Content-Type: text/html\r\n",
+            "<link rel=stylesheet href=style.css><p class=x>hi",
+        ),
+        (
+            "/site/style.css",
+            "200 OK",
+            "Content-Type: text/css\r\n",
+            ".x { color: #123456 }",
+        ),
+    ]);
+    let o = luma(&[&format!("{base}/start"), "--dump-style", "--verbose"]);
+    assert!(o.status.success(), "{}", stderr(&o));
+    assert!(
+        line_for(&stdout(&o), "<p class=\"x\">").contains(" color=#123456 "),
+        "{}",
+        stdout(&o)
+    );
+    let err = stderr(&o);
+    assert!(
+        err.contains(&format!("loaded {base}/site/page.html")),
+        "{err}"
+    );
+    assert!(
+        err.contains(&format!("loaded stylesheet {base}/site/style.css")),
+        "{err}"
+    );
+}
+
+#[test]
+fn http_errors_fail_headless_runs_with_one_line() {
+    let base = serve(vec![]);
+    let o = luma(&[&format!("{base}/nope.html"), "--dump-dom"]);
+    assert_eq!(o.status.code(), Some(1));
+    assert!(o.stdout.is_empty());
+    let err = stderr(&o);
+    assert_eq!(err.lines().count(), 1, "{err}");
+    assert!(err.contains("HTTP 404 Not Found"), "{err}");
+}
+
+#[test]
+fn legacy_charsets_are_reported_under_verbose() {
+    let base = serve(vec![(
+        "/",
+        "200 OK",
+        "Content-Type: text/html; charset=windows-1252\r\n",
+        "<p>hi",
+    )]);
+    let quiet = luma(&[&format!("{base}/"), "--dump-dom"]);
+    assert!(quiet.status.success());
+    assert!(!stderr(&quiet).contains("charset"));
+    let loud = luma(&[&format!("{base}/"), "--dump-dom", "--verbose"]);
+    assert!(
+        stderr(&loud).contains("declares charset `windows-1252`"),
+        "{}",
+        stderr(&loud)
+    );
 }

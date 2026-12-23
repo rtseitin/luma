@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<style>
+  body { margin: 16px; font-family: sans-serif; font-size: 14px }
+  nav a { color: #0969da }
+  nav a + a::before { content: "/"; color: #59636e; padding: 0 6px }
+  nav a:last-child { color: #1f2328; font-weight: bold }
+  .tag::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 6px; background: #1a7f37 }
+  ol { counter-reset: step; padding: 0; margin: 16px 0 }
+  ol li { counter-increment: step; display: block; margin: 4px 0 }
+  ol li::before { content: counter(step) "."; display: inline-block; width: 22px; color: #8250df; font-weight: bold }
+  .clearfix::after { content: ""; display: block; height: 4px; background: #d1d9e0 }
+</style>
+<nav><a>rtseitin</a><a>luma</a><a>crates</a><a>layout</a></nav>
+<p><span class="tag">Rust</span></p>
+<ol><li>Parse</li><li>Style</li><li>Lay out</li></ol>
+<div class="clearfix">Above the rule.</div>

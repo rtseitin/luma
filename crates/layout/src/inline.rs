@@ -19,7 +19,12 @@
 
 use std::sync::Arc;
 
-use luma_style::{ComputedStyle, Edges, LengthPct, TextAlign, WhiteSpace};
+use std::borrow::Cow;
+
+use luma_style::{
+    ComputedStyle, Edges, LengthPct, LineHeight, TextAlign, TextOverflow, VerticalAlign,
+    WhiteSpace, WordBreak,
+};
 use luma_text::{FontContext, FontId, Glyph, ShapedRun};
 
 use crate::block::{AtomOut, Ctx};
@@ -51,14 +56,18 @@ pub(crate) fn inline_metrics(fonts: &FontContext, style: &ComputedStyle) -> Inli
     let m = fonts.metrics(font, size);
     let ascent = sanitize(m.ascent);
     let descent = sanitize(m.descent);
-    let line_height = sanitize(style.line_height_px());
-    let half_leading = (line_height - (ascent + descent)) / 2.0;
+    let line_height = match style.line_height {
+        LineHeight::Normal => ascent + descent + sanitize(m.line_gap),
+        _ => sanitize(style.line_height_px()),
+    };
+    // Whole pixels above the text, the rest below, as Chrome does.
+    let above = ascent + ((line_height - (ascent + descent)) / 2.0).floor();
     InlineMetrics {
         font,
         ascent,
         descent,
-        above: ascent + half_leading,
-        below: descent + half_leading,
+        above,
+        below: line_height - above,
     }
 }
 
@@ -91,6 +100,10 @@ pub(crate) enum ItemKind {
     Atom(BoxIdx),
     /// A forced line break.
     Break,
+    /// The static position of an out-of-flow box.
+    Placeholder(BoxIdx),
+    /// A floated box.
+    Float(BoxIdx),
 }
 
 impl Item {
@@ -108,8 +121,13 @@ impl Item {
         )
     }
 
+    /// Open/close markers and placeholders: zero-content items that
+    /// trailing-space trimming looks through.
     fn is_marker(&self) -> bool {
-        matches!(self.kind, ItemKind::Open(_) | ItemKind::Close(_))
+        matches!(
+            self.kind,
+            ItemKind::Open(_) | ItemKind::Close(_) | ItemKind::Placeholder(_) | ItemKind::Float(_)
+        )
     }
 
     /// Whether the item makes a line non-empty (§9.4.2: text, atoms, or
@@ -119,7 +137,7 @@ impl Item {
             ItemKind::Text { collapsible, .. } => !collapsible,
             ItemKind::Atom(_) => true,
             ItemKind::Open(_) | ItemKind::Close(_) => self.width > 0.0,
-            ItemKind::Break => false,
+            ItemKind::Break | ItemKind::Placeholder(_) | ItemKind::Float(_) => false,
         }
     }
 }
@@ -128,12 +146,9 @@ fn allows_wrap(ws: WhiteSpace) -> bool {
     !matches!(ws, WhiteSpace::Nowrap | WhiteSpace::Pre)
 }
 
+/// Percentages of an unknown containing block count as zero.
 fn resolve_opt(v: LengthPct, cb: Option<f32>) -> f32 {
-    match (v, cb) {
-        (LengthPct::Px(px), _) => sanitize(px),
-        (LengthPct::Percent(_), Some(cb)) => sanitize(v.resolve(cb)),
-        (LengthPct::Percent(_), None) => 0.0,
-    }
+    sanitize(v.resolve(cb.unwrap_or(0.0)))
 }
 
 /// Padding, border, and horizontal margins of an inline box. Vertical
@@ -197,6 +212,14 @@ impl Flattener<'_, '_> {
         let bt = self.ctx.bt;
         for &child in &bt.get(bx).children {
             let node = bt.get(child);
+            if bt.is_float(child) {
+                self.items.push(Item {
+                    kind: ItemKind::Float(child),
+                    width: 0.0,
+                    break_before: false,
+                });
+                continue;
+            }
             match &node.kind {
                 Kind::Text(text) => self.text(child, text, &node.style),
                 Kind::Break => self.forced_break(),
@@ -216,7 +239,11 @@ impl Flattener<'_, '_> {
                         break_before: false,
                     });
                 }
-                Kind::InlineBlock => {
+                Kind::InlineBlock
+                | Kind::InlineFlex
+                | Kind::InlineGrid
+                | Kind::Image(_)
+                | Kind::TableWrapper { inline: true } => {
                     let wrap = allows_wrap(node.style.white_space);
                     let pending = std::mem::take(&mut self.break_pending);
                     self.items.push(Item {
@@ -227,9 +254,26 @@ impl Flattener<'_, '_> {
                     self.at_start = false;
                     self.break_pending = wrap;
                 }
+                Kind::Placeholder { target, .. } => self.items.push(Item {
+                    kind: ItemKind::Placeholder(*target),
+                    width: 0.0,
+                    break_before: false,
+                }),
                 // The box tree never puts block-level boxes in inline
                 // content.
-                Kind::Block | Kind::AnonymousBlock => {}
+                Kind::Block
+                | Kind::AnonymousBlock
+                | Kind::BlockImage(_)
+                | Kind::Flex
+                | Kind::Grid
+                | Kind::TableWrapper { inline: false }
+                | Kind::Table
+                | Kind::TableRowGroup
+                | Kind::TableRow
+                | Kind::TableCell { .. }
+                | Kind::TableColumn { .. }
+                | Kind::TableColumnGroup { .. }
+                | Kind::TableCaption => {}
             }
         }
     }
@@ -242,7 +286,8 @@ impl Flattener<'_, '_> {
         match ws {
             WhiteSpace::Normal | WhiteSpace::Nowrap | WhiteSpace::PreLine => {
                 let mut word = String::new();
-                for c in text.chars() {
+                let mut chars = text.chars().peekable();
+                while let Some(c) = chars.next() {
                     match c {
                         ' ' => {
                             self.flush_word(bx, &mut word, font, size, wrap);
@@ -252,7 +297,19 @@ impl Flattener<'_, '_> {
                             self.flush_word(bx, &mut word, font, size, wrap);
                             self.forced_break();
                         }
-                        c => word.push(c),
+                        // A zero-width space is only a break opportunity.
+                        '\u{200B}' => {
+                            self.flush_word(bx, &mut word, font, size, wrap);
+                            self.break_pending = wrap;
+                        }
+                        c => {
+                            let had_text = !word.is_empty();
+                            word.push(c);
+                            if wrap && had_text && breaks_after(c, chars.peek().copied()) {
+                                self.flush_word(bx, &mut word, font, size, wrap);
+                                self.break_pending = true;
+                            }
+                        }
                     }
                 }
                 self.flush_word(bx, &mut word, font, size, wrap);
@@ -319,7 +376,37 @@ impl Flattener<'_, '_> {
         }
         let text = std::mem::take(word);
         let break_before = std::mem::take(&mut self.break_pending) && wrap;
-        self.push_text(bx, &text, font, size, false, break_before);
+        // `word-break: break-all` breaks anywhere; `overflow-wrap:
+        // anywhere | break-word` only inside words wider than the line
+        // (and so, as a simplification, not in min-content sizing).
+        let split = wrap
+            && match self.ctx.bt.get(bx).style.word_break() {
+                WordBreak::Normal => false,
+                WordBreak::BreakAll => text.chars().count() > 1,
+                WordBreak::OverflowAnywhere => self.cb_width.is_some_and(|w| {
+                    let features = &self.ctx.bt.get(bx).style.font_features;
+                    self.ctx
+                        .fonts
+                        .shape_with_features(font, size, &text, features)
+                        .advance
+                        > w
+                }),
+            };
+        if split {
+            for (i, c) in text.chars().enumerate() {
+                let mut buf = [0u8; 4];
+                self.push_text(
+                    bx,
+                    c.encode_utf8(&mut buf),
+                    font,
+                    size,
+                    false,
+                    i > 0 || break_before,
+                );
+            }
+        } else {
+            self.push_text(bx, &text, font, size, false, break_before);
+        }
         self.at_start = false;
     }
 
@@ -341,7 +428,22 @@ impl Flattener<'_, '_> {
         collapsible: bool,
         break_before: bool,
     ) {
-        let run = self.ctx.fonts.shape(font, size, text);
+        let features = self.ctx.bt.get(bx).style.font_features.clone();
+        let mut run = self
+            .ctx
+            .fonts
+            .shape_with_features(font, size, text, &features);
+        // `letter-spacing` after every letter, `word-spacing` after every
+        // space (CSS Text 3 §8).
+        let style = &self.ctx.bt.get(bx).style;
+        let (letter, word) = (style.letter_spacing, style.word_spacing);
+        if letter != 0.0 || word != 0.0 {
+            for g in &mut run.glyphs {
+                let is_space = text[g.cluster.min(text.len())..].starts_with(' ');
+                g.advance += letter + if is_space { word } else { 0.0 };
+            }
+            run.advance = sanitize(run.glyphs.iter().map(|g| g.advance).sum());
+        }
         self.items.push(Item {
             width: sanitize(run.advance).max(0.0),
             kind: ItemKind::Text {
@@ -390,25 +492,38 @@ fn chunk_fit_width(chunk: &[Item]) -> f32 {
     total
 }
 
+/// Whether a line may break after `c` inside a word when `next` follows
+/// (UAX #14, simplified): after hyphens and dashes (LB21, LB21a), but not
+/// in front of a number (`-5`: LB25) or of more punctuation.
+fn breaks_after(c: char, next: Option<char>) -> bool {
+    let Some(next) = next else {
+        return false;
+    };
+    match c {
+        '-' => next.is_alphabetic(),
+        '\u{2010}' | '\u{2013}' | '\u{2014}' => next.is_alphanumeric(),
+        _ => false,
+    }
+}
+
 /// Greedy line breaking (CSS Text 3 §5): items are grouped into chunks at
 /// soft wrap opportunities; a chunk that doesn't fit starts a new line
 /// unless the line is still empty, in which case it overflows.
-pub(crate) fn break_lines(items: &[Item], available: f32) -> Vec<Line> {
-    let mut lines = Vec::new();
-    let mut start = 0;
+/// The next line from `items[start..]` in `available` width, and where
+/// the line after it starts; `None` when no content is left.
+pub(crate) fn break_line(items: &[Item], start: usize, available: f32) -> Option<(Line, usize)> {
     let mut used = 0.0f32;
-    let mut i = 0;
+    let mut i = start;
     while i < items.len() {
         if items[i].is_break() {
-            lines.push(Line {
-                start,
-                end: i,
-                forced: true,
-            });
-            start = i + 1;
-            used = 0.0;
-            i += 1;
-            continue;
+            return Some((
+                Line {
+                    start,
+                    end: i,
+                    forced: true,
+                },
+                i + 1,
+            ));
         }
         let mut j = i + 1;
         while j < items.len() && !items[j].break_before && !items[j].is_break() {
@@ -420,23 +535,68 @@ pub(crate) fn break_lines(items: &[Item], available: f32) -> Vec<Line> {
             && line_has_content
             && used + chunk_fit_width(chunk) > available + EPS
         {
-            lines.push(Line {
-                start,
-                end: i,
-                forced: false,
-            });
-            start = i;
-            used = 0.0;
+            return Some((
+                Line {
+                    start,
+                    end: i,
+                    forced: false,
+                },
+                i,
+            ));
         }
         used += chunk.iter().map(|it| it.width).sum::<f32>();
         i = j;
     }
-    if start < items.len() && items[start..].iter().any(Item::has_content) {
-        lines.push(Line {
+    (start < items.len() && items[start..].iter().any(Item::has_content)).then_some((
+        Line {
             start,
             end: items.len(),
             forced: false,
-        });
+        },
+        items.len(),
+    ))
+}
+
+/// The most lines `text-wrap: balance` works on, as in Chrome.
+const MAX_BALANCED: usize = 10;
+
+/// `text-wrap: balance`: the narrowest width that takes no more lines
+/// than `width` does.
+fn balanced_width(items: &[Item], width: f32) -> f32 {
+    let count = |w: f32| {
+        let (mut start, mut n) = (0, 0);
+        while n <= MAX_BALANCED
+            && let Some((_, next)) = break_line(items, start, w)
+        {
+            (start, n) = (next, n + 1);
+        }
+        n
+    };
+    let lines = count(width);
+    if !(2..=MAX_BALANCED).contains(&lines) {
+        return width;
+    }
+    let widest = items.iter().map(|i| i.width).fold(0.0, f32::max);
+    let (mut low, mut high) = (widest.min(width), width);
+    while high - low > 1.0 {
+        let middle = (low + high) / 2.0;
+        if count(middle) <= lines {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    high
+}
+
+/// All lines at a constant width (the float-free case).
+#[cfg(test)]
+pub(crate) fn break_lines(items: &[Item], available: f32) -> Vec<Line> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    while let Some((line, next)) = break_line(items, start, available) {
+        lines.push(line);
+        start = next;
     }
     lines
 }
@@ -478,13 +638,16 @@ pub(crate) fn layout_inline_content(
     }
 
     let strut = ctx.metrics_for(&container_style);
-    let lines = break_lines(&items, width);
     let mut placer = Placer {
         ctx,
         items: &items,
         atoms: &atoms,
         width,
+        line_left: 0.0,
+        line_width: width,
         align: container_style.text_align,
+        ellipsis: container_style.text_overflow == TextOverflow::Ellipsis
+            && container_style.clips_overflow(),
         anon_style,
         container,
         strut,
@@ -495,15 +658,115 @@ pub(crate) fn layout_inline_content(
     let mut y = 0.0f32;
     let mut first_baseline = None;
     let mut last_baseline = None;
-    for (n, line) in lines.iter().enumerate() {
-        let (height, baseline) = placer.place_line(line, y, n + 1 == lines.len());
+    let mut on_a_line = vec![false; items.len()];
+    let mut float_placed = vec![false; items.len()];
+    let place_float = |placer: &mut Placer<'_, '_>, k: usize, y: f32, placed: &mut Vec<bool>| {
+        if let ItemKind::Float(b) = items[k].kind
+            && !placed[k]
+        {
+            placed[k] = true;
+            let id = placer.ctx.layout_float(b, width, cb_height, y);
+            placer.ctx.get_mut(container).children.push(id);
+        }
+    };
+    let line_estimate = strut.above + strut.below;
+    let longest = if container_style.text_balance {
+        balanced_width(&items, width)
+    } else {
+        width
+    };
+    let mut start = 0;
+    let mut line_count = 0;
+    // Each step either places a line or moves down past a float.
+    let mut guard = items.len() * 2 + placer.ctx.floats().floats.len() + 16;
+    while guard > 0 {
+        guard -= 1;
+        // Floats before any content on this line go at its top.
+        let mut k = start;
+        while k < items.len() && !items[k].has_content() && !items[k].is_break() {
+            place_float(&mut placer, k, y, &mut float_placed);
+            k += 1;
+        }
+        let origin = placer.ctx.float_origin;
+        let (l, r) =
+            placer
+                .ctx
+                .floats()
+                .band(origin.1 + y, line_estimate, origin.0, origin.0 + width);
+        let indent = if line_count == 0 {
+            container_style.text_indent.resolve(width)
+        } else {
+            0.0
+        };
+        let available = r - l - indent;
+        let Some((line, next)) = break_line(&items, start, available.min(longest)) else {
+            break;
+        };
+        // Too narrow beside floats: go below the next one and try again.
+        let narrowed = r - l < width - EPS;
+        if narrowed && chunk_fit_width(&items[line.start..line.end]) > available + EPS {
+            let below = placer
+                .ctx
+                .floats()
+                .floats
+                .iter()
+                .map(|f| f.rect.bottom() - origin.1)
+                .filter(|&b| b > y + EPS)
+                .fold(None, |m: Option<f32>, b| Some(m.map_or(b, |m| m.min(b))));
+            if let Some(b) = below {
+                y = b;
+                continue;
+            }
+        }
+        // A float met partway along the line goes on this line when it
+        // fits beside what comes before it (CSS 2.1 §9.5.1); the line is
+        // then broken again around it.
+        let mid_line_float = (line.start..line.end).find(|&k| {
+            matches!(items[k].kind, ItemKind::Float(_))
+                && !float_placed[k]
+                && items[line.start..k].iter().any(Item::has_content)
+        });
+        if let Some(k) = mid_line_float
+            && let ItemKind::Float(b) = items[k].kind
+        {
+            let before = chunk_fit_width(&items[line.start..k]);
+            let float_width = placer.ctx.intrinsic_widths(b).1 + placer.ctx.horizontal_edges_px(b);
+            if before + float_width <= available + EPS {
+                place_float(&mut placer, k, y, &mut float_placed);
+                continue;
+            }
+        }
+        let is_last = !items[next.min(items.len())..].iter().any(Item::has_content);
+        placer.line_left = l - origin.0 + indent;
+        placer.line_width = available;
+        let (height, baseline) = placer.place_line(&line, y, is_last);
         first_baseline.get_or_insert(y + baseline);
         last_baseline = Some(y + baseline);
         y = sanitize(y + height);
+        on_a_line[line.start..line.end].fill(true);
+        line_count += 1;
+        // Floats met inside the line go below it.
+        for k in line.start..line.end {
+            place_float(&mut placer, k, y, &mut float_placed);
+        }
+        start = next;
+    }
+    for k in 0..items.len() {
+        place_float(&mut placer, k, y, &mut float_placed);
+    }
+    let ctx = placer.ctx;
+    // Placeholders on no line (with nothing but spaces around them) sit
+    // below the last line.
+    for (item, placed) in items.iter().zip(on_a_line) {
+        if let ItemKind::Placeholder(target) = item.kind
+            && !placed
+        {
+            ctx.push_placeholder(container, target, 0.0, y);
+        }
     }
     InlineOut {
         height: y.max(0.0),
-        line_count: lines.len(),
+        line_count,
         first_baseline,
         last_baseline,
     }
@@ -523,6 +786,8 @@ struct PendingText {
     bx: BoxIdx,
     parent: LayoutBoxId,
     origin: (f32, f32),
+    /// The line-local baseline the text sits on (its inline box's).
+    baseline: f32,
     start_x: f32,
     text: String,
     glyphs: Vec<Glyph>,
@@ -533,8 +798,14 @@ struct Placer<'c, 'a> {
     ctx: &'c mut Ctx<'a>,
     items: &'c [Item],
     atoms: &'c [Option<AtomOut>],
+    /// The containing block's width (for percentages).
     width: f32,
+    /// This line's start and width between floats.
+    line_left: f32,
+    line_width: f32,
     align: TextAlign,
+    /// `text-overflow: ellipsis` on a clipping container.
+    ellipsis: bool,
     anon_style: Arc<ComputedStyle>,
     container: LayoutBoxId,
     strut: InlineMetrics,
@@ -557,7 +828,22 @@ impl Placer<'_, '_> {
     /// Build one line box at `y`; returns its height and line-local
     /// baseline.
     fn place_line(&mut self, line: &Line, y: f32, is_last: bool) -> (f32, f32) {
-        let items = &self.items[line.start..line.end];
+        let base = &self.items[line.start..line.end];
+        let truncated = if self.ellipsis {
+            self.ellipsize(base, line.start)
+        } else {
+            None
+        };
+        // `orig[k]` is the index in `self.items` of line item `k`, for
+        // finding atoms; synthesised items have none.
+        let (items, orig): (Cow<[Item]>, Option<Vec<usize>>) = match truncated {
+            Some((items, orig)) => (Cow::Owned(items), Some(orig)),
+            None => (Cow::Borrowed(base), None),
+        };
+        let atom_at = |k: usize| -> Option<&AtomOut> {
+            let i = orig.as_ref().map_or(line.start + k, |o| o[k]);
+            self.atoms.get(i).and_then(Option::as_ref)
+        };
 
         // Trailing collapsible spaces vanish (CSS Text §4.1.3 step 3).
         let mut dropped = vec![false; items.len()];
@@ -579,9 +865,9 @@ impl Placer<'_, '_> {
             .zip(&dropped)
             .filter(|(it, d)| !**d && it.is_collapsible_space())
             .count();
-        let free = self.width - total;
+        let free = self.line_width - total;
         let (mut x, extra) = match self.align {
-            TextAlign::Center if free > 0.0 => (free / 2.0, 0.0),
+            TextAlign::Center | TextAlign::WebkitCenter if free > 0.0 => (free / 2.0, 0.0),
             TextAlign::Right | TextAlign::End if free > 0.0 => (free, 0.0),
             TextAlign::Justify if free > 0.0 && spaces > 0 && !is_last && !line.forced => {
                 (0.0, free / spaces as f32)
@@ -590,32 +876,99 @@ impl Placer<'_, '_> {
         };
 
         // Vertical: the strut, every open inline box, and every item.
+        // `vertical-align`: every inline box and atom gets a baseline shift
+        // (up is positive) from the line's baseline, cumulative through
+        // nested inline boxes. Text sits on its inline box's baseline.
         let mut above = self.strut.above;
         let mut below = self.strut.below;
-        for &b in &self.open {
-            let m = self.ctx.metrics_for(&self.ctx.bt.get(b).style.clone());
-            above = above.max(m.above);
-            below = below.max(m.below);
+        let mut frames: Vec<(Arc<ComputedStyle>, f32)> = vec![(self.anon_style.clone(), 0.0)];
+        let mut open_shifts = Vec::with_capacity(self.open.len());
+        for b in self.open.clone() {
+            let style = self.ctx.bt.get(b).style.clone();
+            let m = self.ctx.metrics_for(&style);
+            let (parent, parent_shift) = frames.last().cloned().expect("root frame");
+            let s = parent_shift
+                + self
+                    .baseline_shift(&style, m.ascent, m.descent, &parent)
+                    .unwrap_or_else(|top| self.edge_shift(top, m.ascent, m.descent, &parent));
+            above = above.max(s + m.above);
+            below = below.max(m.below - s);
+            open_shifts.push(s);
+            frames.push((style, s));
         }
+        let mut shifts = vec![0.0f32; items.len()];
+        // Atoms aligned to the line's top (`true`) or bottom edge.
+        let mut edge_atoms: Vec<(usize, bool, f32, f32)> = Vec::new();
         for (k, item) in items.iter().enumerate() {
             if dropped[k] {
                 continue;
             }
             match item.kind {
-                ItemKind::Text { bx, .. } | ItemKind::Open(bx) => {
+                ItemKind::Text { bx, .. } => {
                     let m = self.ctx.metrics_for(&self.ctx.bt.get(bx).style.clone());
-                    above = above.max(m.above);
-                    below = below.max(m.below);
+                    let s = frames.last().map_or(0.0, |f| f.1);
+                    shifts[k] = s;
+                    above = above.max(s + m.above);
+                    below = below.max(m.below - s);
                 }
-                ItemKind::Atom(_) => {
-                    if let Some(a) = &self.atoms[line.start + k] {
-                        let up = a.baseline.unwrap_or(a.margin_height);
-                        above = above.max(up);
-                        below = below.max(a.margin_height - up);
+                ItemKind::Open(bx) => {
+                    let style = self.ctx.bt.get(bx).style.clone();
+                    let m = self.ctx.metrics_for(&style);
+                    let (parent, parent_shift) = frames.last().cloned().expect("root frame");
+                    let s = parent_shift
+                        + self
+                            .baseline_shift(&style, m.ascent, m.descent, &parent)
+                            .unwrap_or_else(|top| {
+                                self.edge_shift(top, m.ascent, m.descent, &parent)
+                            });
+                    shifts[k] = s;
+                    above = above.max(s + m.above);
+                    below = below.max(m.below - s);
+                    frames.push((style, s));
+                }
+                ItemKind::Close(_) => {
+                    if frames.len() > 1 {
+                        frames.pop();
                     }
                 }
-                ItemKind::Close(_) | ItemKind::Break => {}
+                ItemKind::Atom(b) => {
+                    if let Some(a) = atom_at(k) {
+                        let up = a.baseline.unwrap_or(a.margin_height);
+                        let down = a.margin_height - up;
+                        let style = self.ctx.bt.get(b).style.clone();
+                        let (parent, parent_shift) = frames.last().cloned().expect("root frame");
+                        match self.baseline_shift(&style, up, down, &parent) {
+                            Ok(s) => {
+                                let s = parent_shift + s;
+                                shifts[k] = s;
+                                above = above.max(s + up);
+                                below = below.max(down - s);
+                            }
+                            Err(top) => edge_atoms.push((k, top, up, down)),
+                        }
+                    }
+                }
+                ItemKind::Break | ItemKind::Placeholder(_) | ItemKind::Float(_) => {}
             }
+        }
+        // `top`/`bottom` atoms: grow the line if they are taller, then
+        // align them with its edges.
+        // The tallest first, as browsers do: it decides which way the line
+        // grows (down for `top`, up for `bottom`), and smaller ones then
+        // only need what is left.
+        edge_atoms.sort_by(|a, b| (b.2 + b.3).total_cmp(&(a.2 + a.3)));
+        for &(_, top, up, down) in &edge_atoms {
+            let extra = up + down - (above + below);
+            if extra > 0.0 {
+                if top {
+                    below += extra;
+                } else {
+                    above += extra;
+                }
+            }
+        }
+        for &(k, top, up, down) in &edge_atoms {
+            shifts[k] = if top { above - up } else { down - below };
         }
         let line_height = sanitize(above + below).max(0.0);
         let baseline = above;
@@ -623,8 +976,9 @@ impl Placer<'_, '_> {
         let line_id = self.ctx.push(LayoutBox {
             kind: BoxKind::LineBox,
             node: None,
+            pseudo: None,
             style: self.anon_style.clone(),
-            content: Rect::new(0.0, y, self.width, line_height),
+            content: Rect::new(self.line_left, y, self.line_width, line_height),
             padding: Edges::all(0.0),
             border: Edges::all(0.0),
             margin: Edges::all(0.0),
@@ -634,8 +988,8 @@ impl Placer<'_, '_> {
 
         // Reopen inline boxes continued from the previous line.
         self.stack.clear();
-        for b in std::mem::take(&mut self.open) {
-            self.open_fragment(b, &mut x, baseline, false, line_id);
+        for (b, s) in std::mem::take(&mut self.open).into_iter().zip(open_shifts) {
+            self.open_fragment(b, &mut x, baseline - s, false, line_id);
         }
 
         let mut pending: Option<PendingText> = None;
@@ -659,6 +1013,7 @@ impl Placer<'_, '_> {
                         bx: *bx,
                         parent,
                         origin,
+                        baseline: baseline - shifts[k],
                         start_x: x,
                         text: String::new(),
                         glyphs: Vec::new(),
@@ -681,7 +1036,7 @@ impl Placer<'_, '_> {
                 }
                 ItemKind::Open(b) => {
                     self.flush_text(pending.take(), baseline);
-                    self.open_fragment(*b, &mut x, baseline, true, line_id);
+                    self.open_fragment(*b, &mut x, baseline - shifts[k], true, line_id);
                 }
                 ItemKind::Close(b) => {
                     self.flush_text(pending.take(), baseline);
@@ -692,19 +1047,25 @@ impl Placer<'_, '_> {
                 }
                 ItemKind::Atom(_) => {
                     self.flush_text(pending.take(), baseline);
-                    if let Some(a) = &self.atoms[line.start + k] {
+                    if let Some(a) = atom_at(k) {
                         let (parent, origin) = self.parent(line_id);
                         let up = a.baseline.unwrap_or(a.margin_height);
                         let b = self.ctx.get_mut(a.id);
                         let left = b.margin.left + b.border.left + b.padding.left;
                         let top = b.margin.top + b.border.top + b.padding.top;
                         b.content.x = x + left - origin.0;
-                        b.content.y = baseline - up + top - origin.1;
+                        b.content.y = baseline - shifts[k] - up + top - origin.1;
                         self.ctx.get_mut(parent).children.push(a.id);
                         x += a.margin_width;
                     }
                 }
-                ItemKind::Break => {}
+                ItemKind::Placeholder(target) => {
+                    self.flush_text(pending.take(), baseline);
+                    let (parent, origin) = self.parent(line_id);
+                    self.ctx
+                        .push_placeholder(parent, *target, x - origin.0, -origin.1);
+                }
+                ItemKind::Break | ItemKind::Float(_) => {}
             }
         }
         self.flush_text(pending.take(), baseline);
@@ -715,6 +1076,163 @@ impl Placer<'_, '_> {
             self.close_fragment(frame, &mut x, false);
         }
         (line_height, baseline)
+    }
+
+    /// The baseline shift (up is positive) `vertical-align` gives a box
+    /// whose baseline is `up` below its top and `down` above its bottom,
+    /// inside a parent inline box (or the line's root) styled `parent`.
+    /// `Err(true)` and `Err(false)` are `top` and `bottom`, which depend
+    /// on the whole line.
+    fn baseline_shift(
+        &mut self,
+        style: &ComputedStyle,
+        up: f32,
+        down: f32,
+        parent: &Arc<ComputedStyle>,
+    ) -> Result<f32, bool> {
+        let pm = self.ctx.metrics_for(parent);
+        let size = parent.font_size;
+        Ok(match style.vertical_align {
+            VerticalAlign::Baseline => 0.0,
+            VerticalAlign::Sub => -size / 5.0,
+            VerticalAlign::Super => size / 3.0,
+            VerticalAlign::TextTop => pm.ascent - up,
+            VerticalAlign::TextBottom => down - pm.descent,
+            VerticalAlign::Middle => {
+                let x_height = self.ctx.fonts.metrics(pm.font, size).x_height;
+                x_height / 2.0 - (up - down) / 2.0
+            }
+            VerticalAlign::Length(v) => sanitize(v),
+            VerticalAlign::Top => return Err(true),
+            VerticalAlign::Bottom => return Err(false),
+        })
+    }
+
+    /// `top`/`bottom` on an inline box, simplified to the parent's text
+    /// top or bottom.
+    fn edge_shift(&mut self, top: bool, up: f32, down: f32, parent: &Arc<ComputedStyle>) -> f32 {
+        let pm = self.ctx.metrics_for(parent);
+        if top {
+            pm.ascent - up
+        } else {
+            down - pm.descent
+        }
+    }
+
+    /// CSS Overflow 3 §4.1 `text-overflow: ellipsis`: if the line's items
+    /// overflow, keep what fits beside a `…` (cutting text at a glyph
+    /// boundary and dropping atoms that don't fit), add the `…` in the
+    /// last kept text's style, and close the inline boxes left open.
+    /// `None` if the line fits. Returns the items and, for each, its index
+    /// in the line's original items (`usize::MAX` for new ones).
+    fn ellipsize(&mut self, base: &[Item], start: usize) -> Option<(Vec<Item>, Vec<usize>)> {
+        if chunk_fit_width(base) <= self.line_width + EPS {
+            return None;
+        }
+        let style_of = |ctx: &Ctx<'_>, bx: BoxIdx| ctx.bt.get(bx).style.clone();
+        // The ellipsis is shaped in the style of the text it follows, or
+        // of the first text on the line.
+        let first_text = base.iter().find_map(|i| match i.kind {
+            ItemKind::Text { bx, .. } => Some(bx),
+            _ => None,
+        })?;
+        let shape_ellipsis = |ctx: &mut Ctx<'_>, bx: BoxIdx| {
+            let style = style_of(ctx, bx);
+            let font = ctx.metrics_for(&style).font;
+            ctx.fonts.shape(font, style.font_size, "\u{2026}")
+        };
+        let probe = shape_ellipsis(self.ctx, first_text);
+        let available = (self.line_width - probe.advance).max(0.0);
+
+        let mut out = Vec::with_capacity(base.len() + 2);
+        let mut orig = Vec::with_capacity(base.len() + 2);
+        let mut open: Vec<BoxIdx> = Vec::new();
+        let mut last_text = first_text;
+        let mut x = 0.0f32;
+        for (k, item) in base.iter().enumerate() {
+            match &item.kind {
+                ItemKind::Text {
+                    bx,
+                    text,
+                    run,
+                    collapsible,
+                } => {
+                    if x + item.width <= available + EPS {
+                        x += item.width;
+                        last_text = *bx;
+                        out.push(item.clone());
+                        orig.push(start + k);
+                        continue;
+                    }
+                    let mut kept = 0;
+                    let mut advance = 0.0f32;
+                    for g in &run.glyphs {
+                        if x + advance + g.advance > available + EPS {
+                            break;
+                        }
+                        advance += g.advance;
+                        kept += 1;
+                    }
+                    let cut = run.glyphs.get(kept).map_or(text.len(), |g| g.cluster);
+                    if kept > 0 && !*collapsible && text.is_char_boundary(cut) {
+                        last_text = *bx;
+                        out.push(Item {
+                            kind: ItemKind::Text {
+                                bx: *bx,
+                                text: text[..cut].to_owned(),
+                                run: ShapedRun {
+                                    glyphs: run.glyphs[..kept].to_vec(),
+                                    advance,
+                                },
+                                collapsible: false,
+                            },
+                            width: advance,
+                            break_before: item.break_before,
+                        });
+                        orig.push(usize::MAX);
+                    }
+                    break;
+                }
+                ItemKind::Atom(_) if x + item.width > available + EPS => break,
+                ItemKind::Open(b) => open.push(*b),
+                ItemKind::Close(_) => {
+                    open.pop();
+                }
+                _ => {}
+            }
+            x += item.width;
+            out.push(item.clone());
+            orig.push(start + k);
+        }
+        let run = shape_ellipsis(self.ctx, last_text);
+        out.push(Item {
+            width: sanitize(run.advance).max(0.0),
+            kind: ItemKind::Text {
+                bx: last_text,
+                text: "\u{2026}".to_owned(),
+                run,
+                collapsible: false,
+            },
+            break_before: false,
+        });
+        orig.push(usize::MAX);
+        // Close what is still open, with the widths of its own closers.
+        for b in open.into_iter().rev() {
+            let width = base
+                .iter()
+                .find_map(|i| match i.kind {
+                    ItemKind::Close(c) if c == b => Some(i.width),
+                    _ => None,
+                })
+                .unwrap_or(0.0);
+            out.push(Item {
+                kind: ItemKind::Close(b),
+                width,
+                break_before: false,
+            });
+            orig.push(usize::MAX);
+        }
+        Some((out, orig))
     }
 
     /// Start an `Inline` fragment for box `b` at `x`. `first` fragments
@@ -738,6 +1256,7 @@ impl Placer<'_, '_> {
         let id = self.ctx.push(LayoutBox {
             kind: BoxKind::Inline,
             node: node.node,
+            pseudo: node.pseudo,
             style,
             content: Rect::new(
                 content_x - origin.0,
@@ -791,10 +1310,11 @@ impl Placer<'_, '_> {
     }
 
     /// Emit the accumulated text of one text node as a `Text` fragment.
-    fn flush_text(&mut self, pending: Option<PendingText>, baseline: f32) {
+    fn flush_text(&mut self, pending: Option<PendingText>, _line_baseline: f32) {
         let Some(p) = pending else {
             return;
         };
+        let baseline = p.baseline;
         let node = self.ctx.bt.get(p.bx);
         let style = node.style.clone();
         let m = self.ctx.metrics_for(&style);
@@ -809,6 +1329,7 @@ impl Placer<'_, '_> {
                 baseline: baseline - p.origin.1,
             }),
             node: node.node,
+            pseudo: node.pseudo,
             style,
             content: Rect::new(
                 p.start_x - p.origin.0,
@@ -888,6 +1409,17 @@ mod tests {
         );
         // Everything on one line when wide enough.
         assert_eq!(ranges(&break_lines(&items, 140.0)), [(0, 5, false)]);
+    }
+
+    #[test]
+    fn balancing_evens_out_lines_without_adding_any() {
+        let items: Vec<Item> = (0..6)
+            .flat_map(|_| [word(10.0, true), space(2.0)])
+            .collect();
+        let width = balanced_width(&items, 58.0);
+        assert!((34.0..36.0).contains(&width), "{width}");
+        assert_eq!(break_lines(&items, width).len(), 2);
+        assert_eq!(balanced_width(&items, 100.0), 100.0);
     }
 
     #[test]

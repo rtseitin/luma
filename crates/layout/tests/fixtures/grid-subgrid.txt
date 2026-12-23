@@ -1,0 +1,43 @@
+Block <html> at (0,0) size 400x115
+  Block <body> at (0,0) size 400x115
+    Grid <div#g1.g> at (0,0) size 300x25
+      Grid <div#s1.s> at (0,0) size 300x10
+        Block <div#a1> at (0,0) size 40x10
+          Line at (0,0) size 40x10
+            InlineBlock <i> at (0,0) size 40x10
+        Block <div#a2> at (50,0) size 70x10
+          Line at (50,0) size 70x10
+            InlineBlock <i> at (50,0) size 20x10
+        Block <div#a3> at (130,0) size 170x10
+      Grid <div#s2.s> at (0,15) size 300x10
+        Block <div#b1> at (0,15) size 40x10
+          Line at (0,15) size 40x10
+            InlineBlock <i> at (0,15) size 10x10
+        Block <div#b2> at (50,15) size 70x10
+          Line at (50,15) size 70x10
+            InlineBlock <i> at (50,15) size 70x10
+        Block <div#b3> at (130,15) size 170x10
+    Grid <div#g2.g> at (0,25) size 300x63
+      Grid <div#t1> at (3,28) size 10x57
+        Block <div#c1> at (3,28) size 10x30
+          Line at (3,28) size 10x30
+            InlineBlock <i> at (3,28) size 10x30
+        Block <div#c2> at (3,63) size 10x22
+          Line at (3,63) size 10x10
+            InlineBlock <i> at (3,63) size 10x10
+      Grid <div#t2> at (26,25) size 10x63
+        Block <div#d1> at (26,25) size 10x33
+          Line at (26,25) size 10x10
+            InlineBlock <i> at (26,25) size 10x10
+        Block <div#d2> at (26,63) size 10x25
+          Line at (26,63) size 10x25
+            InlineBlock <i> at (26,63) size 10x25
+    Grid <div#g3.g> at (0,88) size 300x27
+      Grid <div#s3.s> at (30,89) size 269x10
+        Block <div#e1> at (30,89) size 30x10
+          Line at (30,89) size 30x10
+            InlineBlock <i> at (30,89) size 30x10
+        Block <div#e2> at (70,89) size 229x10
+      Block <div#f1> at (0,105) size 15x10
+        Line at (0,105) size 15x10
+          InlineBlock <i> at (0,105) size 15x10

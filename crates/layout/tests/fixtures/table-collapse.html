@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<style>
+  body { margin:0; font-size:0; line-height:10px }
+  i { display:inline-block; height:10px; width:30px; vertical-align:top }
+  td { padding:2px }
+  .w { float:left; clear:left }
+</style>
+<body>
+  <div id="w1" class="w">
+    <table style="border-collapse:collapse; border:4px solid">
+      <tr><td style="border:2px solid"><i id="a1"></i></td><td style="border:6px solid"><i id="a2"></i></td></tr>
+      <tr><td style="border:2px solid"><i id="a3"></i></td><td style="border:1px solid"><i id="a4"></i></td></tr>
+    </table>
+  </div>
+  <div id="w2" class="w">
+    <table style="border-collapse:collapse; width:206px">
+      <caption><i id="cap"></i></caption>
+      <tr><td style="border:2px solid"><i id="b1"></i></td><td><i id="b2"></i></td></tr>
+    </table>
+  </div>
+  <div id="w3" class="w">
+    <table style="border-collapse:collapse; border:3px double">
+      <tr style="border-bottom:5px solid"><td><i id="c1"></i></td><td style="border:hidden"><i id="c2"></i></td></tr>
+      <tr><td colspan="2" style="border:1px dotted"><i id="c3"></i></td></tr>
+    </table>
+  </div>
+  <div id="x" style="display:table; border-spacing:4px; clear:both"><div id="y" style="display:table-cell"><i></i></div><span id="z">text</span></div>
+</body>

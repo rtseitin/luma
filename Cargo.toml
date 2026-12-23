@@ -19,14 +19,34 @@ luma-loader = { path = "crates/loader" }
 luma-text = { path = "crates/text" }
 luma-layout = { path = "crates/layout" }
 luma-paint = { path = "crates/paint" }
+luma-image = { path = "crates/image" }
+luma-svg = { path = "crates/svg" }
+# The engine is chosen by the `luma` crate's `js-*` features, so no default.
+luma-js = { path = "crates/js", default-features = false }
 
 url = "2"
 clap = { version = "4", features = ["derive"] }
-ttf-parser = "0.25"
+# `gvar-alloc`: the macOS system font varies more than the fixed buffers hold.
+ttf-parser = { version = "0.25", features = ["gvar-alloc"] }
 rustybuzz = "0.20"
 fontdb = "0.24"
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 png = "0.17"
+winit = "0.30"
+softbuffer = "0.4"
+# Text only: the default `image-data` feature pulls in an image codec stack.
+arboard = { version = "3.7", default-features = false }
+ureq = "3"
+# WOFF and WOFF2 web fonts, decoded to OpenType.
+wuff = "0.2"
+# AVIF images: a pure-Rust HEIF container reader and AV1 decoder.
+imgalifier-avif = "0.1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "ico", "bmp"] }
+# The V8 JavaScript engine (a prebuilt static library, downloaded at build
+# time). Only built with the `js-v8` feature.
+v8 = "152"
+# Benchmarks only. No rayon or plotters: plain `cargo bench` text output.
+criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

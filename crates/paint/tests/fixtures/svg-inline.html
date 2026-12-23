@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<style>
+  body { margin: 10px; font-family: sans-serif; font-size: 16px; line-height: 24px }
+  .warn { color: #c0392b }
+  .ok { color: #27ae60 }
+  .styled .dot { fill: #8e44ad }
+</style>
+<body>
+  <p class="warn">Error <svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="currentColor"/><path d="M8 4v5M8 11v1" stroke="white" stroke-width="2"/></svg> in red text.</p>
+  <p class="ok">Done <svg width="16" height="16" viewBox="0 0 16 16"><path d="M2 8l4 4 8-8" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg> in green text.</p>
+  <p class="styled">Page CSS styles this <svg width="16" height="16" viewBox="0 0 16 16"><circle class="dot" cx="8" cy="8" r="6" fill="black"/></svg> icon.</p>
+  <p>
+    <svg width="120" height="40" viewBox="0 0 20 20" style="background:#ecf0f1"><rect width="20" height="20" fill="#2980b9"/></svg>
+    <svg width="120" height="40" viewBox="0 0 20 20" preserveAspectRatio="xMinYMid meet" style="background:#ecf0f1"><rect width="20" height="20" fill="#2980b9"/></svg>
+    <svg width="120" height="40" viewBox="0 0 20 20" preserveAspectRatio="none" style="background:#ecf0f1"><rect width="20" height="20" fill="#2980b9"/></svg>
+  </p>
+</body>

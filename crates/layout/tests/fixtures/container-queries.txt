@@ -1,0 +1,16 @@
+Block <html> at (0,0) size 400x150
+  Block <body> at (0,0) size 400x150
+    Block <div#c1.card> at (0,0) size 350x20
+      Block <div#i1.item> at (0,0) size 100x20
+    Block <div#c2.card> at (0,20) size 200x10
+      Block <div#i2.item> at (0,20) size 100x10
+    Block <div#c3.card> at (0,30) size 100x10
+      Block <div#i3.item> at (0,30) size 10x10
+    Block <div#s1.sized> at (0,40) size 200x100
+      Block <div#n1.inner> at (10,40) size 100x30
+    Block <div#o1.card> at (0,140) size 400x5
+      Block <div#o2.nested> at (0,140) size 200x5
+        Block <div#d1.deep> at (0,140) size 3x5
+    Flex <div#f1.flex> at (0,145) size 320x5
+      Block <div#fa.fi> at (0,145) size 160x5
+      Block <div#fb.fi> at (160,145) size 160x5

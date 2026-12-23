@@ -3,8 +3,7 @@
  *
  * A subset of the rendering section of the HTML Living Standard
  * (https://html.spec.whatwg.org/multipage/rendering.html), limited to the
- * properties the engine implements. Table elements are approximated with
- * block/inline-block since there is no table layout yet.
+ * properties the engine implements.
  */
 
 /* Hidden elements */
@@ -38,7 +37,9 @@ pre, listing, plaintext, xmp { white-space: pre; }
 small { font-size: smaller; }
 big { font-size: larger; }
 sub, sup { font-size: smaller; }
-center { text-align: center; }
+sub { vertical-align: sub; }
+sup { vertical-align: super; }
+center { text-align: -webkit-center; }
 
 blockquote, figure, listing, p, plaintext, pre, xmp, dl, ol, ul, menu, dir {
   margin-top: 1em;
@@ -48,6 +49,11 @@ blockquote, figure, listing, p, plaintext, pre, xmp, dl, ol, ul, menu, dir {
 blockquote, figure { margin-left: 40px; margin-right: 40px; }
 dd { margin-left: 40px; }
 ol, ul, menu, dir { padding-left: 40px; }
+/* Lists inside lists have no vertical margins (HTML §15.3.8). */
+:is(dir, dl, menu, ol, ul) :is(dir, dl, menu, ol, ul) { margin-top: 0; margin-bottom: 0; }
+ol { list-style-type: decimal; }
+ul ul, ol ul { list-style-type: circle; }
+ul ul ul, ul ol ul, ol ul ul, ol ol ul { list-style-type: square; }
 
 h1 { font-size: 2.00em; margin-top: 0.67em; margin-bottom: 0.67em; }
 h2 { font-size: 1.50em; margin-top: 0.83em; margin-bottom: 0.83em; }
@@ -82,12 +88,87 @@ s, strike, del { text-decoration: line-through; }
 /* Replaced and form elements */
 
 img, button, input, select, textarea, meter, progress { display: inline-block; }
-input, select, textarea, button { font-family: sans-serif; }
-textarea { white-space: pre-wrap; }
 
-/* Tables (approximation: no table layout yet) */
+/*
+ * Form controls, after Chrome's defaults. Browsers draw these with the
+ * platform's widgets; here they are ordinary boxes with a similar size
+ * and look. Their text (value, placeholder, label) is added by layout.
+ */
+input, select, textarea, button {
+  font-family: sans-serif; font-size: 13.3333px; font-weight: 400;
+  font-style: normal; line-height: normal; color: #000;
+  letter-spacing: normal; word-spacing: normal; text-transform: none;
+  text-align: start; margin: 0; cursor: text;
+}
+input, select { white-space: pre; }
+input[type="hidden" i] { display: none; }
+input, textarea, select {
+  background-color: #fff; border: 1px solid #767676; padding: 2px 3px;
+}
+textarea { white-space: pre-wrap; font-family: monospace; padding: 2px; }
+select { border-radius: 4px; padding: 1px 4px; cursor: default; }
+button,
+input[type="submit" i], input[type="button" i], input[type="reset" i],
+input[type="file" i], input[type="image" i] {
+  background-color: #efefef; border: 1px solid #767676; border-radius: 3px;
+  padding: 2px 7px; text-align: center; box-sizing: border-box;
+  cursor: default;
+}
+input[type="checkbox" i], input[type="radio" i] {
+  width: 13px; height: 13px; margin: 3px 3px 3px 4px; padding: 0;
+  box-sizing: border-box; border-radius: 2px; cursor: default;
+  vertical-align: baseline;
+}
+input[type="radio" i] { border-radius: 50%; }
+input[type="checkbox" i]:checked {
+  background-color: #0075ff; border-color: #0075ff;
+}
+input[type="radio" i]:checked { border-color: #0075ff; }
+input[type="range" i], input[type="color" i] { padding: 0; }
+input:disabled, textarea:disabled, select:disabled, button:disabled {
+  color: #6d6d6d; background-color: #f4f4f4; border-color: #c4c4c4;
+}
+input:focus, textarea:focus, select:focus {
+  outline: 2px solid #1b6ef3; outline-offset: 0;
+}
+fieldset {
+  display: block; margin: 0 2px; border: 2px groove #c0c0c0;
+  padding: 0.35em 0.75em 0.625em; min-width: min-content;
+}
+legend { display: block; padding: 0 2px; }
+option, optgroup, datalist { display: none; }
+details, summary { display: block; }
+summary { cursor: default; }
 
-table, caption, colgroup, col, thead, tbody, tfoot, tr { display: block; }
-caption { text-align: center; }
-td, th { display: inline-block; padding: 1px; }
+/* Tables */
+
+table {
+  display: table; box-sizing: border-box; border-spacing: 2px;
+  border-collapse: separate;
+}
+caption { display: table-caption; text-align: center; }
+colgroup { display: table-column-group; }
+col { display: table-column; }
+thead { display: table-header-group; vertical-align: middle; }
+tbody { display: table-row-group; vertical-align: middle; }
+tfoot { display: table-footer-group; vertical-align: middle; }
+tr { display: table-row; vertical-align: inherit; }
+td, th { display: table-cell; vertical-align: inherit; padding: 1px; }
 th { font-weight: bold; text-align: center; }
+table, td, th { border-color: gray; }
+thead, tbody, tfoot, tr { border-color: inherit; }
+
+/* A shadow root's content stands where the root is, and a slot's where
+   the slot is. */
+luma-shadow-root, slot { display: contents }
+
+/* Dialogs and popovers. Scripts set `luma-popover-open`. */
+dialog {
+  position: absolute; left: 0; right: 0; width: fit-content; height: fit-content;
+  margin: auto; border: solid; padding: 1em; background-color: white; color: black;
+}
+dialog:not([open]), [popover]:not([luma-popover-open], dialog[open]) { display: none; }
+[popover] {
+  position: fixed; inset: 0; width: fit-content; height: fit-content;
+  margin: auto; border: solid; padding: 0.25em; background-color: white; color: black;
+}

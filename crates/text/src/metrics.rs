@@ -31,11 +31,21 @@ impl FontContext {
     /// underline values are measured from the `x` glyph or estimated.
     pub fn metrics(&self, font: FontId, size_px: f32) -> FontMetrics {
         let size = sanitize_size(size_px);
-        self.with_face(font, |face| {
+        // Browsers on macOS make these three taller, to match the
+        // Microsoft fonts they stand in for.
+        let taller = matches!(
+            self.face_info(font).family.as_str(),
+            "Times" | "Helvetica" | "Courier"
+        );
+        self.with_face_at(font, size, |face| {
             let s = scale(&face, size);
-            let ascent = (f32::from(face.ascender()) * s).max(0.0);
-            let descent = (-f32::from(face.descender()) * s).max(0.0);
-            let line_gap = (f32::from(face.line_gap()) * s).max(0.0);
+            // Whole pixels each, as Chrome rounds them.
+            let mut ascent = (f32::from(face.ascender()) * s).max(0.0).round();
+            let descent = (-f32::from(face.descender()) * s).max(0.0).round();
+            let line_gap = (f32::from(face.line_gap()) * s).max(0.0).round();
+            if taller {
+                ascent += ((ascent + descent) * 0.15 + 0.5).floor();
+            }
             let x_height = face
                 .x_height()
                 .filter(|&h| h > 0)
@@ -91,12 +101,13 @@ mod tests {
     }
 
     #[test]
-    fn metrics_scale_linearly() {
+    fn ascent_and_descent_scale_in_whole_pixels() {
         let fonts = FontContext::new();
         let a = fonts.metrics(sans(&fonts), 10.0);
         let b = fonts.metrics(sans(&fonts), 20.0);
-        assert!((b.ascent - 2.0 * a.ascent).abs() < 1e-3);
-        assert!((b.descent - 2.0 * a.descent).abs() < 1e-3);
+        assert!((b.ascent - 2.0 * a.ascent).abs() <= 1.0);
+        assert!((b.descent - 2.0 * a.descent).abs() <= 1.0);
+        assert_eq!((a.ascent.fract(), a.descent.fract()), (0.0, 0.0));
     }
 
     #[test]

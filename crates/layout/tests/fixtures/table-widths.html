@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<style>
+  body { margin:0; font-size:0; line-height:10px; word-spacing:4px }
+  i { display:inline-block; height:10px; width:30px; vertical-align:top }
+  td { padding:0 }
+</style>
+<body>
+  <table id="t1" style="width:300px; border-spacing:0">
+    <tr><td id="a1" style="width:25%"><i></i></td><td id="a2"><i></i> <i></i></td><td id="a3"><i></i></td></tr>
+  </table>
+  <table id="t2" style="width:300px; table-layout:fixed; border-spacing:2px">
+    <colgroup><col style="width:50px"><col></colgroup>
+    <tr><td id="b1"><i></i> <i></i></td><td id="b2" style="width:100px"></td><td id="b3"></td></tr>
+    <tr><td id="b4"><i style="width:200px"></i></td><td id="b5"></td><td id="b6"></td></tr>
+  </table>
+  <table id="t3" width="250" cellspacing="0" cellpadding="3" border="1">
+    <tr><td id="c1" width="100"><i></i></td><td id="c2" align="right"><i id="c2i"></i></td></tr>
+  </table>
+  <div id="d" style="width:200px">
+    <i id="before"></i><table id="t4" style="display:inline-table; border-spacing:0"><tr><td id="e1"><i style="height:30px"></i></td></tr></table><i id="after"></i>
+  </div>
+  <table id="t5" style="border-spacing:0">
+    <tr><td id="f1"><i></i> <i></i> <i></i> <i></i> <i></i> <i></i> <i></i> <i></i> <i></i> <i></i> <i></i> <i></i></td><td id="f2"><i></i> <i></i> <i></i> <i></i> <i></i> <i></i></td></tr>
+  </table>
+  <div style="display:flex; width:300px">
+    <table id="t6" style="border-spacing:0"><tr><td id="g1"><i></i></td></tr></table>
+    <div id="g2" style="flex:1; height:5px"></div>
+  </div>
+  <table id="t7" style="border-spacing:0; margin:0 auto"><tr><td id="h1"><table id="t8" style="border-spacing:3px"><tr><td id="h2"><i></i></td></tr></table></td></tr></table>
+</body>

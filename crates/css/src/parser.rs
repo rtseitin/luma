@@ -6,6 +6,7 @@
 
 use crate::media::{self, MediaQuery};
 use crate::selector::{self, Selector};
+use crate::supports::{self, SupportsCondition};
 use crate::tokenizer::{Token, tokenize};
 
 /// Which bracket pair a block uses.
@@ -95,6 +96,9 @@ pub struct CssError {
 pub struct Stylesheet {
     /// Top-level rules in source order.
     pub rules: Vec<Rule>,
+    /// The index of the document node the sheet belongs to (its `<link>`,
+    /// or the `<style>` that imports it): where it stands in the cascade.
+    pub owner: Option<usize>,
 }
 
 /// A rule in a stylesheet.
@@ -104,6 +108,98 @@ pub enum Rule {
     Style(StyleRule),
     /// `@media queries { rules }`
     Media(MediaRule),
+    /// `@supports condition { rules }`
+    Supports(SupportsRule),
+    /// `@layer name? { rules }`
+    Layer(LayerRule),
+    /// `@layer a, b.c;`: declares layers (and so their order) without
+    /// rules.
+    LayerStatement(Vec<LayerName>),
+    /// `@container name? condition { rules }`.
+    Container(ContainerRule),
+    /// `@import url [layer[(name)]] [supports(...)] [media];`. The parser
+    /// can't fetch; loaders replace it with the imported sheet's rules.
+    Import(ImportRule),
+    /// `@font-face { descriptors }`.
+    FontFace(Vec<Declaration>),
+    /// `@keyframes name { offsets { declarations } ... }`.
+    Keyframes(KeyframesRule),
+    /// `@property --name { inherits: ...; initial-value: ... }`.
+    Property(PropertyRule),
+}
+
+/// A `@property` rule. The `syntax` descriptor is ignored.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PropertyRule {
+    /// Whether the custom property inherits.
+    pub inherits: bool,
+    /// The property set to its initial value (`initial` if it has none).
+    pub initial: Declaration,
+}
+
+/// A `@keyframes` rule.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyframesRule {
+    /// The animation name, as written (case-sensitive).
+    pub name: String,
+    /// The keyframe blocks in source order.
+    pub frames: Vec<Keyframe>,
+}
+
+/// One keyframe block: `from, 50% { ... }`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Keyframe {
+    /// Its offsets, `0.0..=1.0` (`from` is 0, `to` is 1).
+    pub offsets: Vec<f32>,
+    /// Its declarations.
+    pub declarations: Vec<Declaration>,
+}
+
+/// An `@import` rule.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportRule {
+    /// The URL as written.
+    pub url: String,
+    /// `layer` (`Some(None)`, anonymous) or `layer(name)`.
+    pub layer: Option<Option<LayerName>>,
+    /// A `supports(...)` condition.
+    pub supports: Option<SupportsCondition>,
+    /// The media query list (`all` if empty).
+    pub media: Vec<MediaQuery>,
+}
+
+/// A layer name: `a.b` is `["a", "b"]`.
+pub type LayerName = Vec<String>;
+
+/// A `@supports` rule.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SupportsRule {
+    /// The condition.
+    pub condition: SupportsCondition,
+    /// Nested rules.
+    pub rules: Vec<Rule>,
+}
+
+/// A `@layer` block.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerRule {
+    /// The layer's name; `None` for an anonymous layer.
+    pub name: Option<LayerName>,
+    /// Nested rules.
+    pub rules: Vec<Rule>,
+}
+
+/// A `@container` rule.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContainerRule {
+    /// The container name it queries, if any.
+    pub name: Option<String>,
+    /// The size condition, as a media query list over the container's
+    /// size (`inline-size` and `block-size` read as `width` and
+    /// `height`). `None` if it couldn't be parsed: the rule never applies.
+    pub condition: Option<Vec<MediaQuery>>,
+    /// Nested rules.
+    pub rules: Vec<Rule>,
 }
 
 /// A style rule.
@@ -127,9 +223,13 @@ pub struct MediaRule {
 /// A `name: value !important` declaration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Declaration {
-    /// Lowercased property name.
+    /// Lowercased property name. Custom property names (`--foo`) are
+    /// case-sensitive and kept as written.
     pub name: String,
-    /// The value, with whitespace tokens removed and `!important` stripped.
+    /// The value, with `!important` stripped. Top-level whitespace tokens
+    /// are removed, except in custom properties, whose value keeps its
+    /// inner whitespace and only has leading and trailing whitespace
+    /// trimmed.
     pub value: Vec<ComponentValue>,
     /// Whether `!important` was present.
     pub important: bool,
@@ -158,7 +258,8 @@ pub(crate) fn parse_stylesheet(source: &str) -> (Stylesheet, Vec<CssError>) {
         .collect();
     let mut errors = Vec::new();
     let rules = Parser::new(&items, &mut errors).consume_rule_list(true);
-    (Stylesheet { rules }, errors)
+    let sheet = Stylesheet { rules, owner: None };
+    (sheet, errors)
 }
 
 pub(crate) fn parse_declaration_list(source: &str) -> (Vec<Declaration>, Vec<CssError>) {
@@ -175,7 +276,15 @@ struct Parser<'i, 'e> {
     items: &'i [ComponentValue],
     pos: usize,
     errors: &'e mut Vec<CssError>,
+    /// The selectors of the style rule being parsed inside, for nested
+    /// rules ([CSS Nesting](https://www.w3.org/TR/css-nesting-1/)).
+    parent: Option<&'i [Selector]>,
+    /// How many style rules deep this is.
+    depth: usize,
 }
+
+/// Style rules nested deeper than this are dropped.
+const MAX_NESTING: usize = 16;
 
 impl<'i, 'e> Parser<'i, 'e> {
     fn new(items: &'i [ComponentValue], errors: &'e mut Vec<CssError>) -> Self {
@@ -183,6 +292,8 @@ impl<'i, 'e> Parser<'i, 'e> {
             items,
             pos: 0,
             errors,
+            parent: None,
+            depth: 0,
         }
     }
 
@@ -286,9 +397,7 @@ impl<'i, 'e> Parser<'i, 'e> {
                     }
                 }
                 _ => {
-                    if let Some(r) = self.consume_qualified_rule() {
-                        rules.push(r);
-                    }
+                    self.consume_qualified_rule(&mut rules);
                 }
             }
         }
@@ -345,8 +454,125 @@ impl<'i, 'e> Parser<'i, 'e> {
                     return None;
                 };
                 let queries = media::parse_media_query_list(&prelude);
-                let rules = Parser::new(&block, self.errors).consume_rule_list(false);
+                let rules = self.block_rules(&block);
                 Some(Rule::Media(MediaRule { queries, rules }))
+            }
+            "supports" => {
+                let Some(block) = block else {
+                    self.error("@supports without block");
+                    return None;
+                };
+                let Some(condition) = supports::parse_supports_condition(&prelude) else {
+                    self.error("invalid @supports condition");
+                    return None;
+                };
+                let rules = self.block_rules(&block);
+                Some(Rule::Supports(SupportsRule { condition, rules }))
+            }
+            "layer" => {
+                let names = parse_layer_names(&prelude);
+                match (block, names) {
+                    (Some(block), Some(mut names)) if names.len() <= 1 => {
+                        let rules = self.block_rules(&block);
+                        Some(Rule::Layer(LayerRule {
+                            name: names.pop(),
+                            rules,
+                        }))
+                    }
+                    (None, Some(names)) if !names.is_empty() => Some(Rule::LayerStatement(names)),
+                    _ => {
+                        self.error("invalid @layer");
+                        None
+                    }
+                }
+            }
+            "import" => {
+                if block.is_some() {
+                    self.error("@import with a block");
+                    return None;
+                }
+                match parse_import(&prelude) {
+                    Some(r) => Some(Rule::Import(r)),
+                    None => {
+                        self.error("invalid @import");
+                        None
+                    }
+                }
+            }
+            "font-face" => {
+                let Some(block) = block else {
+                    self.error("@font-face without block");
+                    return None;
+                };
+                let decls = Parser::new(&block, self.errors).consume_declaration_list();
+                Some(Rule::FontFace(decls))
+            }
+            "keyframes" | "-webkit-keyframes" => {
+                let Some(block) = block else {
+                    self.error("@keyframes without block");
+                    return None;
+                };
+                let name = match prelude
+                    .iter()
+                    .filter(|cv| !cv.is_whitespace())
+                    .collect::<Vec<_>>()
+                    .as_slice()
+                {
+                    [ComponentValue::Token(Token::Ident(n))]
+                        if !matches!(
+                            n.to_ascii_lowercase().as_str(),
+                            "none" | "initial" | "inherit" | "unset" | "default"
+                        ) =>
+                    {
+                        n.clone()
+                    }
+                    [ComponentValue::Token(Token::Str(s))] => s.clone(),
+                    _ => {
+                        self.error("invalid @keyframes name");
+                        return None;
+                    }
+                };
+                let frames = self.keyframe_blocks(&block);
+                Some(Rule::Keyframes(KeyframesRule { name, frames }))
+            }
+            "property" => {
+                let name = prelude
+                    .iter()
+                    .find_map(ComponentValue::as_ident)
+                    .filter(|n| n.starts_with("--"));
+                let (Some(block), Some(name)) = (block, name) else {
+                    self.error("invalid @property");
+                    return None;
+                };
+                let decls = Parser::new(&block, self.errors).consume_declaration_list();
+                let get = |name: &str| decls.iter().find(|d| d.name == name).map(|d| &d.value);
+                let inherits = get("inherits")
+                    .and_then(|v| v.first()?.as_ident())
+                    .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+                let value = get("initial-value").cloned().unwrap_or_else(|| {
+                    vec![ComponentValue::Token(Token::Ident("initial".to_owned()))]
+                });
+                Some(Rule::Property(PropertyRule {
+                    inherits,
+                    initial: Declaration {
+                        name: name.to_owned(),
+                        value,
+                        important: false,
+                    },
+                }))
+            }
+            "container" => {
+                let Some(block) = block else {
+                    self.error("@container without block");
+                    return None;
+                };
+                let rules = self.block_rules(&block);
+                let (name, condition) = parse_container_prelude(&prelude);
+                Some(Rule::Container(ContainerRule {
+                    name,
+                    condition,
+                    rules,
+                }))
             }
             _ => {
                 self.error("unsupported at-rule");
@@ -355,30 +581,153 @@ impl<'i, 'e> Parser<'i, 'e> {
         }
     }
 
+    /// The keyframe blocks inside a `@keyframes` rule: a prelude of
+    /// `from`, `to` and percentages, then a block of declarations. Blocks
+    /// with an invalid prelude are dropped.
+    fn keyframe_blocks(&mut self, block: &[ComponentValue]) -> Vec<Keyframe> {
+        let mut frames = Vec::new();
+        let mut prelude: Vec<&ComponentValue> = Vec::new();
+        for cv in block {
+            match cv {
+                ComponentValue::Block {
+                    kind: BlockKind::Curly,
+                    content,
+                } => {
+                    let offsets = parse_keyframe_offsets(&prelude);
+                    prelude.clear();
+                    let Some(offsets) = offsets else {
+                        self.error("invalid keyframe selector");
+                        continue;
+                    };
+                    let declarations = Parser::new(content, self.errors).consume_declaration_list();
+                    frames.push(Keyframe {
+                        offsets,
+                        declarations,
+                    });
+                }
+                ComponentValue::Token(Token::Semicolon) => prelude.clear(),
+                _ => prelude.push(cv),
+            }
+        }
+        frames
+    }
+
+    /// The rules in a conditional or `@layer` block. Inside a style rule
+    /// it may hold declarations too, which apply to that rule's selectors.
+    fn block_rules(&mut self, block: &[ComponentValue]) -> Vec<Rule> {
+        let mut inner = Parser::new(block, self.errors);
+        match self.parent {
+            Some(parent) => {
+                inner.depth = self.depth;
+                let mut rules = Vec::new();
+                inner.consume_style_block(parent, &mut rules);
+                rules
+            }
+            None => inner.consume_rule_list(false),
+        }
+    }
+
+    /// The contents of a style rule for `selectors`: declarations, and
+    /// nested rules, which are written out as rules of their own after it.
+    fn consume_style_block(&mut self, selectors: &[Selector], rules: &mut Vec<Rule>) {
+        let mut decls = Vec::new();
+        let flush = |decls: &mut Vec<Declaration>, rules: &mut Vec<Rule>| {
+            if !decls.is_empty() {
+                rules.push(Rule::Style(StyleRule {
+                    selectors: selectors.to_vec(),
+                    declarations: std::mem::take(decls),
+                }));
+            }
+        };
+        while let Some(cv) = self.peek() {
+            match cv {
+                ComponentValue::Token(Token::Whitespace | Token::Semicolon) => self.pos += 1,
+                ComponentValue::Token(Token::AtKeyword(_)) => {
+                    flush(&mut decls, rules);
+                    let mut inner = Parser {
+                        items: self.items,
+                        pos: self.pos,
+                        errors: self.errors,
+                        parent: Some(selectors),
+                        depth: self.depth,
+                    };
+                    let rule = inner.consume_at_rule();
+                    self.pos = inner.pos;
+                    rules.extend(rule);
+                }
+                _ => {
+                    // A rule if a block comes before the next `;`, unless
+                    // the block is a property's whole value.
+                    let rest = &self.items[self.pos..];
+                    let end = rest.iter().position(|cv| {
+                        matches!(
+                            cv,
+                            ComponentValue::Token(Token::Semicolon)
+                                | ComponentValue::Block {
+                                    kind: BlockKind::Curly,
+                                    ..
+                                }
+                        )
+                    });
+                    let mut before = rest.iter().take(end.unwrap_or(0));
+                    let is_value = before
+                        .next()
+                        .and_then(ComponentValue::as_ident)
+                        .is_some_and(|name| {
+                            let mut after = before.filter(|cv| !cv.is_whitespace());
+                            matches!(after.next(), Some(ComponentValue::Token(Token::Colon)))
+                                && (name.starts_with("--") || after.next().is_none())
+                        });
+                    if let Some(end) = end
+                        && !is_value
+                        && let ComponentValue::Block { content, .. } = &rest[end]
+                    {
+                        self.pos += end + 1;
+                        match selector::parse_nested_list(&rest[..end], selectors) {
+                            Some(nested) if self.depth < MAX_NESTING => {
+                                flush(&mut decls, rules);
+                                let mut inner = Parser::new(content, self.errors);
+                                inner.depth = self.depth + 1;
+                                inner.consume_style_block(&nested, rules);
+                            }
+                            _ => self.error("invalid nested rule"),
+                        }
+                        continue;
+                    }
+                    match parse_declaration(self.collect_until_semicolon()) {
+                        Some(d) => decls.push(d),
+                        None => self.error("invalid declaration"),
+                    }
+                }
+            }
+        }
+        flush(&mut decls, rules);
+    }
+
     /// §5.4.3.
-    fn consume_qualified_rule(&mut self) -> Option<Rule> {
+    fn consume_qualified_rule(&mut self, rules: &mut Vec<Rule>) {
         let mut prelude = Vec::new();
         loop {
             match self.peek() {
                 None => {
                     self.error("eof in qualified rule");
-                    return None;
+                    return;
                 }
                 Some(ComponentValue::Token(Token::OpenCurly)) => {
                     self.pos += 1;
                     let ComponentValue::Block { content, .. } =
                         self.consume_simple_block(BlockKind::Curly)
                     else {
-                        return None;
+                        return;
                     };
-                    return self.finish_style_rule(&prelude, &content);
+                    return self.finish_style_rule(&prelude, &content, rules);
                 }
                 Some(ComponentValue::Block {
                     kind: BlockKind::Curly,
                     content,
                 }) => {
                     self.pos += 1;
-                    return self.finish_style_rule(&prelude, content);
+                    return self.finish_style_rule(&prelude, content, rules);
                 }
                 _ => {
                     if let Some(cv) = self.consume_component_value() {
@@ -393,16 +742,20 @@ impl<'i, 'e> Parser<'i, 'e> {
         &mut self,
         prelude: &[ComponentValue],
         block: &[ComponentValue],
-    ) -> Option<Rule> {
+        rules: &mut Vec<Rule>,
+    ) {
         let Some(selectors) = selector::parse_selector_list(prelude) else {
             self.error("invalid selector");
-            return None;
+            return;
         };
-        let declarations = Parser::new(block, self.errors).consume_declaration_list();
-        Some(Rule::Style(StyleRule {
-            selectors,
-            declarations,
-        }))
+        let start = rules.len();
+        Parser::new(block, self.errors).consume_style_block(&selectors, rules);
+        if rules.len() == start {
+            rules.push(Rule::Style(StyleRule {
+                selectors,
+                declarations: Vec::new(),
+            }));
+        }
     }
 
     /// §5.4.5.
@@ -448,10 +801,110 @@ impl<'i, 'e> Parser<'i, 'e> {
     }
 }
 
+/// `@import`'s prelude: a URL (string or `url()`), then optional
+/// `layer`/`layer(name)`, `supports(...)` and a media query list.
+fn parse_import(prelude: &[ComponentValue]) -> Option<ImportRule> {
+    let items: Vec<&ComponentValue> = prelude.iter().filter(|cv| !cv.is_whitespace()).collect();
+    let (first, mut rest) = items.split_first()?;
+    let url = match first {
+        ComponentValue::Token(Token::Str(s) | Token::Url(s)) => s.clone(),
+        ComponentValue::Function { name, args } if name.eq_ignore_ascii_case("url") => {
+            match args.iter().find(|a| !a.is_whitespace()) {
+                Some(ComponentValue::Token(Token::Str(s))) => s.clone(),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    let mut layer = None;
+    if let Some(cv) = rest.first() {
+        if cv
+            .as_ident()
+            .is_some_and(|s| s.eq_ignore_ascii_case("layer"))
+        {
+            layer = Some(None);
+            rest = &rest[1..];
+        } else if let ComponentValue::Function { name, args } = cv
+            && name.eq_ignore_ascii_case("layer")
+        {
+            let mut names = parse_layer_names(args)?;
+            if names.len() != 1 {
+                return None;
+            }
+            layer = Some(names.pop());
+            rest = &rest[1..];
+        }
+    }
+    let mut supports = None;
+    if let Some(ComponentValue::Function { name, args }) = rest.first()
+        && name.eq_ignore_ascii_case("supports")
+    {
+        // `supports(display: grid)` is a declaration; anything else is a
+        // condition.
+        let wrapped = [ComponentValue::Block {
+            kind: BlockKind::Paren,
+            content: args.clone(),
+        }];
+        supports = Some(
+            supports::parse_supports_condition(&wrapped)
+                .or_else(|| supports::parse_supports_condition(args))?,
+        );
+        rest = &rest[1..];
+    }
+    let media_items: Vec<ComponentValue> = rest.iter().map(|cv| (*cv).clone()).collect();
+    let media = if media_items.is_empty() {
+        Vec::new()
+    } else {
+        // Re-insert whitespace between tokens for the media parser.
+        let mut spaced = Vec::new();
+        for cv in media_items {
+            spaced.push(cv);
+            spaced.push(ComponentValue::Token(Token::Whitespace));
+        }
+        media::parse_media_query_list(&spaced)
+    };
+    Some(ImportRule {
+        url,
+        layer,
+        supports,
+        media,
+    })
+}
+
+/// Comma-separated layer names (`a.b, c`); an empty prelude is an empty
+/// list. `None` if malformed.
+fn parse_layer_names(prelude: &[ComponentValue]) -> Option<Vec<LayerName>> {
+    let items: Vec<&ComponentValue> = prelude.iter().filter(|cv| !cv.is_whitespace()).collect();
+    if items.is_empty() {
+        return Some(Vec::new());
+    }
+    items
+        .split(|cv| matches!(cv, ComponentValue::Token(Token::Comma)))
+        .map(|part| {
+            let mut name = Vec::new();
+            for (i, cv) in part.iter().enumerate() {
+                if i % 2 == 0 {
+                    name.push(cv.as_ident()?.to_owned());
+                } else if !matches!(cv, ComponentValue::Token(Token::Delim('.'))) {
+                    return None;
+                }
+            }
+            (part.len() % 2 == 1).then_some(name)
+        })
+        .collect()
+}
+
 /// §5.4.6.
-fn parse_declaration(items: Vec<ComponentValue>) -> Option<Declaration> {
+pub(crate) fn parse_declaration(items: Vec<ComponentValue>) -> Option<Declaration> {
     let mut it = items.into_iter().peekable();
-    let name = it.next()?.as_ident()?.to_ascii_lowercase();
+    let first = it.next()?;
+    let name = first.as_ident()?;
+    let is_custom = name.starts_with("--");
+    let name = if is_custom {
+        name.to_owned()
+    } else {
+        name.to_ascii_lowercase()
+    };
     while it.peek().is_some_and(ComponentValue::is_whitespace) {
         it.next();
     }
@@ -483,12 +936,92 @@ fn parse_declaration(items: Vec<ComponentValue>) -> Option<Declaration> {
         }
     }
 
-    value.retain(|cv| !cv.is_whitespace());
+    if is_custom {
+        while value.last().is_some_and(ComponentValue::is_whitespace) {
+            value.pop();
+        }
+        let start = value.iter().take_while(|cv| cv.is_whitespace()).count();
+        value.drain(..start);
+    } else {
+        value.retain(|cv| !cv.is_whitespace());
+    }
     Some(Declaration {
         name,
         value,
         important,
     })
+}
+
+/// A `@container` prelude: an optional name, then a condition parsed as a
+/// media condition with the logical size features renamed.
+fn parse_container_prelude(
+    prelude: &[ComponentValue],
+) -> (Option<String>, Option<Vec<MediaQuery>>) {
+    let mut rest: Vec<ComponentValue> = prelude.to_vec();
+    while rest.first().is_some_and(ComponentValue::is_whitespace) {
+        rest.remove(0);
+    }
+    let name = match rest.first() {
+        Some(ComponentValue::Token(Token::Ident(n)))
+            if !matches!(
+                n.to_ascii_lowercase().as_str(),
+                "not" | "and" | "or" | "none"
+            ) =>
+        {
+            let n = n.clone();
+            rest.remove(0);
+            Some(n)
+        }
+        _ => None,
+    };
+    fn rename(v: &mut [ComponentValue]) {
+        for cv in v {
+            match cv {
+                ComponentValue::Token(Token::Ident(n)) => {
+                    let lower = n.to_ascii_lowercase();
+                    let renamed = match lower.as_str() {
+                        "inline-size" => "width",
+                        "block-size" => "height",
+                        "min-inline-size" => "min-width",
+                        "max-inline-size" => "max-width",
+                        "min-block-size" => "min-height",
+                        "max-block-size" => "max-height",
+                        _ => continue,
+                    };
+                    *n = renamed.to_owned();
+                }
+                ComponentValue::Block { content, .. } => rename(content),
+                ComponentValue::Function { args, .. } => rename(args),
+                _ => {}
+            }
+        }
+    }
+    rename(&mut rest);
+    if rest.iter().all(ComponentValue::is_whitespace) {
+        return (name, None);
+    }
+    let queries = media::parse_media_query_list(&rest);
+    // An unparsable condition becomes `not all`, which never matches.
+    (name, Some(queries))
+}
+
+/// A keyframe selector list: `from`, `to` and percentages from 0% to
+/// 100%, separated by commas.
+fn parse_keyframe_offsets(prelude: &[&ComponentValue]) -> Option<Vec<f32>> {
+    let mut out = Vec::new();
+    for part in prelude.split(|cv| matches!(cv, ComponentValue::Token(Token::Comma))) {
+        let part: Vec<&&ComponentValue> = part.iter().filter(|cv| !cv.is_whitespace()).collect();
+        let [only] = part.as_slice() else {
+            return None;
+        };
+        out.push(match only {
+            ComponentValue::Token(Token::Ident(s)) if s.eq_ignore_ascii_case("from") => 0.0,
+            ComponentValue::Token(Token::Ident(s)) if s.eq_ignore_ascii_case("to") => 1.0,
+            ComponentValue::Token(Token::Percentage(p)) if (0.0..=100.0).contains(p) => p / 100.0,
+            _ => return None,
+        });
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 #[cfg(test)]
@@ -591,10 +1124,14 @@ mod tests {
     #[test]
     fn unknown_at_rules_are_dropped() {
         let (s, errors) = parse_stylesheet(
-            "@import url(x.css); @font-face { font-family: X } p { a: 1 } @charset \"utf-8\";",
+            "@keyframes x { from { a: 1 } } @font-face { font-family: X } p { a: 1 } @charset \"utf-8\"; @page { margin: 0 }",
         );
         assert_eq!(style_rules(&s).len(), 1);
-        assert_eq!(errors.len(), 3);
+        assert_eq!(
+            errors.len(),
+            2,
+            "@keyframes and @font-face are kept, the others are dropped"
+        );
     }
 
     #[test]
@@ -606,6 +1143,70 @@ mod tests {
         };
         assert_eq!(m.queries.len(), 1);
         assert_eq!(m.rules.len(), 2);
+    }
+
+    #[test]
+    fn import_rules() {
+        let s = sheet(
+            "@import 'a.css'; @import url(b.css) layer(base) supports(display: grid) screen and (min-width: 1px); \
+             @import url('c.css') layer print; p { a: 1 }",
+        );
+        let imports: Vec<&ImportRule> = s
+            .rules
+            .iter()
+            .filter_map(|r| match r {
+                Rule::Import(i) => Some(i),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(imports.len(), 3);
+        assert_eq!(imports[0].url, "a.css");
+        assert_eq!(imports[1].layer, Some(Some(vec!["base".into()])));
+        assert!(imports[1].supports.is_some());
+        assert_eq!(imports[1].media.len(), 1);
+        assert_eq!(imports[2].url, "c.css");
+        assert_eq!(imports[2].layer, Some(None));
+        let (s, errors) = parse_stylesheet("@import 12; @import 'x' { }");
+        assert!(s.rules.is_empty());
+        assert_eq!(errors.len(), 2);
+    }
+
+    #[test]
+    fn layer_rules() {
+        let s = sheet(
+            "@layer base, components.buttons; @layer { a { b: 1 } } @layer x.y { c { d: 2 } }",
+        );
+        assert_eq!(
+            s.rules[0],
+            Rule::LayerStatement(vec![
+                vec!["base".to_owned()],
+                vec!["components".to_owned(), "buttons".to_owned()]
+            ])
+        );
+        let Rule::Layer(anon) = &s.rules[1] else {
+            panic!("expected layer");
+        };
+        assert_eq!(anon.name, None);
+        assert_eq!(anon.rules.len(), 1);
+        let Rule::Layer(named) = &s.rules[2] else {
+            panic!("expected layer");
+        };
+        assert_eq!(named.name, Some(vec!["x".to_owned(), "y".to_owned()]));
+        let (s, errors) = parse_stylesheet("@layer a, b { p { a: 1 } } @layer a..b; @layer;");
+        assert!(s.rules.is_empty());
+        assert_eq!(errors.len(), 3);
+    }
+
+    #[test]
+    fn supports_and_container_rules() {
+        let s = sheet(
+            "@supports (display: grid) { a { b: 1 } } @container sidebar (width > 1px) { c { d: 2 } }",
+        );
+        assert!(matches!(&s.rules[0], Rule::Supports(r) if r.rules.len() == 1));
+        assert!(matches!(&s.rules[1], Rule::Container(r) if r.rules.len() == 1));
+        let (s, errors) = parse_stylesheet("@supports display: grid { a { b: 1 } }");
+        assert!(s.rules.is_empty());
+        assert_eq!(errors.len(), 1);
     }
 
     #[test]
@@ -623,9 +1224,115 @@ mod tests {
     }
 
     #[test]
+    fn custom_properties_keep_case_and_whitespace() {
+        let d =
+            parse_declaration_list("--Main-Color:  1px  solid red ; --empty:; --imp: x !important")
+                .0;
+        assert_eq!(d.len(), 3);
+        assert_eq!(d[0].name, "--Main-Color");
+        assert_eq!(d[0].value.len(), 5, "inner whitespace kept, ends trimmed");
+        assert_eq!(d[1].name, "--empty");
+        assert!(d[1].value.is_empty());
+        assert!(d[2].important);
+        assert_eq!(d[2].value.len(), 1);
+    }
+
+    #[test]
     fn nested_semicolons_inside_blocks_do_not_split() {
         let d = parse_declaration_list("a: f(1;2); b: 1").0;
         assert_eq!(d.len(), 2);
         assert_eq!(d[0].name, "a");
+    }
+
+    #[test]
+    fn keyframes_rules() {
+        let sheet = crate::parse_stylesheet(
+            "@keyframes spin { from { opacity: 0 } 50%, 75% { opacity: .5 } 120% { x: y } to { opacity: 1 } }\
+             @-webkit-keyframes 'quoted' { to { color: red } }\
+             @keyframes none { to { color: red } }",
+        );
+        let frames: Vec<(&str, Vec<Vec<f32>>)> = sheet
+            .rules
+            .iter()
+            .filter_map(|r| match r {
+                Rule::Keyframes(k) => Some((
+                    k.name.as_str(),
+                    k.frames.iter().map(|f| f.offsets.clone()).collect(),
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            frames,
+            [
+                ("spin", vec![vec![0.0], vec![0.5, 0.75], vec![1.0]]),
+                ("quoted", vec![vec![1.0]]),
+            ]
+        );
+    }
+
+    /// The style rules of a sheet as `selectors { names }`, in order.
+    fn flat_rules(css: &str) -> Vec<String> {
+        fn walk(rules: &[Rule], out: &mut Vec<String>) {
+            for r in rules {
+                match r {
+                    Rule::Style(s) => {
+                        let sel: Vec<String> = s.selectors.iter().map(|s| s.to_string()).collect();
+                        let names: Vec<&str> =
+                            s.declarations.iter().map(|d| d.name.as_str()).collect();
+                        out.push(format!("{} {{{}}}", sel.join(", "), names.join(" ")));
+                    }
+                    Rule::Media(m) => walk(&m.rules, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&parse_stylesheet(css).0.rules, &mut out);
+        out
+    }
+
+    #[test]
+    fn nested_rules_stand_on_their_own() {
+        assert_eq!(
+            flat_rules(
+                ".a .b { color: red; &:hover { top: 0 } > i { left: 0 } .c & { right: 0 }
+                 span:hover { width: 0 } &::before { height: 0 } margin: 0;
+                 @media print { padding: 0; em { float: left } } --x: { y: z }; }"
+            ),
+            [
+                ".a .b {color}",
+                ".a :hover.b {top}",
+                ".a .b > i {left}",
+                ".c :is(.a .b) {right}",
+                ".a .b span:hover {width}",
+                ".a .b::before {height}",
+                ".a .b {margin}",
+                ".a .b {padding}",
+                ".a .b em {float}",
+                ".a .b {--x}",
+            ]
+        );
+        assert_eq!(
+            flat_rules("a, b { & + & { top: 0 } i { left: 0 } }"),
+            [":is(a, b) + :is(a, b) {top}", ":is(a, b) i {left}"]
+        );
+    }
+
+    #[test]
+    fn nesting_bombs_are_bounded() {
+        let css = format!("a{{{}top:0{}}}", "& & &{".repeat(200), "}".repeat(200));
+        assert!(flat_rules(&css).len() < 20);
+    }
+
+    #[test]
+    fn unfamiliar_pseudos_do_not_drop_the_rule() {
+        assert_eq!(
+            flat_rules(
+                "*, ::backdrop, ::-webkit-scrollbar:hover, a:autofill { top: 0 } ::nope { left: 0 }"
+            )
+            .len(),
+            1
+        );
     }
 }

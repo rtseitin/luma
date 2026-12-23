@@ -47,7 +47,7 @@ mod metrics;
 mod raster;
 mod shape;
 
-pub use context::{FaceInfo, FontContext, FontId};
+pub use context::{FaceInfo, FontContext, FontFeature, FontId, WebFont};
 pub use luma_style::FontStyle;
 pub use metrics::FontMetrics;
 pub use raster::RasterGlyph;

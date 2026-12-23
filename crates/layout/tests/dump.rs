@@ -11,8 +11,7 @@
 use std::fs;
 use std::path::Path;
 
-use luma_layout::layout;
-use luma_style::{Viewport, style_document};
+use luma_style::{MediaEnvironment, Timeline, Viewport};
 use luma_text::FontContext;
 
 const VIEWPORT: Viewport = Viewport {
@@ -44,8 +43,14 @@ fn layout_dump_fixtures() {
             .into_owned();
         let html = fs::read_to_string(&html_path).unwrap();
         let doc = luma_html::parse(&html);
-        let styles = style_document(&doc, &[], VIEWPORT);
-        let tree = layout(&doc, &styles, &fonts, VIEWPORT);
+        let (_, tree) = luma_layout::style_and_layout(
+            &doc,
+            &[],
+            &MediaEnvironment::new(VIEWPORT),
+            &mut Timeline::new(),
+            &fonts,
+            &luma_layout::ImageMap::new(),
+        );
         let actual = tree.dump(Some(&doc));
 
         let txt_path = html_path.with_extension("txt");

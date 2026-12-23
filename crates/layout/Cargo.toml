@@ -10,6 +10,8 @@ repository.workspace = true
 luma-dom.workspace = true
 luma-style.workspace = true
 luma-text.workspace = true
+luma-image.workspace = true
+luma-css.workspace = true
 
 [dev-dependencies]
 luma-html.workspace = true

@@ -1,0 +1,25 @@
+Block <html> at (0,0) size 400x215
+  Block <body> at (0,0) size 400x215
+    Grid <div#g1> at (0,0) size 400x50
+      Block <div#a1> at (0,0) size 100x20
+      Block <div#a2> at (120,0) size 65x30
+      Block <div#a3> at (205,0) size 195x30
+      Block <div#a4> at (0,40) size 185x10
+      Block <div#a5> at (205,40) size 195x5
+    Grid <div#g2> at (0,60) size 400x30
+      Block <div#b1> at (0,60) size 92.5x10
+      Block <div#b2> at (102.5,60) size 92.5x10
+      Block <div#b3> at (205,60) size 92.5x10
+      Block <div#b4> at (307.5,60) size 92.5x10
+      Block <div#b5> at (0,80) size 92.5x10
+    Grid <div#g3> at (0,100) size 400x10
+      Block <div#c1> at (0,100) size 200x10
+      Block <div#c2> at (200,100) size 200x10
+    Grid <div#g4> at (0,120) size 400x35
+      Block <div#d1> at (0,120) size 200x20
+      Block <div#d2> at (0,140) size 200x15
+      Block <div#d3> at (200,140) size 100x15
+      Block <div#d4> at (200,120) size 100x20
+    Grid <div#g5> at (0,165) size 400x50
+      Block <div#e1> at (0,205) size 60x10
+      Block <div#e2> at (340,205) size 60x10

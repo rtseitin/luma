@@ -6,6 +6,13 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = ["js-v8"]
+# Which JavaScript engine runs page scripts. With neither, pages are shown
+# without script. With both, `js-luma` wins.
+js-v8 = ["luma-js/v8"]
+js-luma = ["luma-js/luma-engine"]
+
 [dependencies]
 luma-dom.workspace = true
 luma-html.workspace = true
@@ -15,7 +22,21 @@ luma-loader.workspace = true
 luma-text.workspace = true
 luma-layout.workspace = true
 luma-paint.workspace = true
+luma-image.workspace = true
+luma-svg.workspace = true
+luma-js.workspace = true
 clap.workspace = true
+winit.workspace = true
+softbuffer.workspace = true
+arboard.workspace = true
+wuff.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "pipeline"
+harness = false
 
 [lints]
 workspace = true

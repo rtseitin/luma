@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<style>
+  body { margin:0; font-size:0; line-height:10px }
+  .f { display:flex; gap:5px; width:300px }
+  .f > * , .f .c > * { width:40px; height:10px }
+  .c { display:contents; width:999px; border:5px solid; padding:9px }
+  .c::before { content:""; display:block; width:7px; height:10px }
+  .g { display:grid; grid-template-columns:repeat(3, 50px) }
+  .g div { height:5px }
+</style>
+<body>
+  <div id="f1" class="f"><div id="a1"></div><div id="c1" class="c"><div id="a2"></div><div id="a3"></div></div><div id="a4"></div></div>
+  <div id="g1" class="g"><div id="b1"></div><span id="c2" style="display:contents"><div id="b2"></div><div id="b3"></div></span><div id="b4"></div></div>
+  <div id="p1" style="width:200px"><span id="c3" style="display:contents; color:red"><i id="t1" style="display:inline-block; width:20px; height:10px"></i></span></div>
+</body>

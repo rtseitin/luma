@@ -12,14 +12,30 @@
 //!
 //! [rfc3986]: https://www.rfc-editor.org/rfc/rfc3986#section-5
 //! [whatwg-url]: https://url.spec.whatwg.org/
+//! [rfc2397]: https://www.rfc-editor.org/rfc/rfc2397
+//!
+//! `file`, `http`, `https`, and `data` ([RFC 2397][rfc2397]) URLs are
+//! supported. HTTP requests go
+//! through [ureq] with rustls for TLS: redirects are followed (up to
+//! [`http::MAX_REDIRECTS`]), every request has a [`http::TIMEOUT`], and
+//! `User-Agent` is [`http::USER_AGENT`]. A loaded [`Resource`]'s URL is
+//! the final one after redirects, which is what relative references in it
+//! resolve against.
 //!
 //! # Simplifications
 //!
-//! - Only the `file` scheme is supported. Every other scheme fails with
-//!   [`LoadError::UnsupportedScheme`].
+//! - Every other scheme fails with [`LoadError::UnsupportedScheme`].
 //! - The content type of a file is guessed from its extension.
-//! - Text is always decoded as UTF-8 ([`Resource::text`]), lossily. There is
-//!   no charset sniffing and `<meta charset>` is ignored.
+//! - Text is always decoded as UTF-8 ([`Resource::text`]), lossily. A
+//!   `charset` in an HTTP `Content-Type` is recorded in
+//!   [`Resource::charset`] but not used to decode, so pages in legacy
+//!   encodings such as `windows-1252` show replacement characters for
+//!   non-ASCII text. There is no charset sniffing and `<meta charset>` is
+//!   ignored.
+//! - No caching. [`load`] is a `GET` for which a non-2xx response is an
+//!   error ([`LoadError::Http`]); [`fetch`] can also `POST` a form and
+//!   returns error responses with their bodies, as navigations need.
+//!   Cookies live in memory for the life of the process ([`cookies`]).
 
 use std::borrow::Cow;
 use std::fmt;
@@ -27,6 +43,10 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub use url::Url;
+
+pub mod cookies;
+pub mod http;
+pub mod replay;
 
 /// A loaded resource.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,19 +56,35 @@ pub struct Resource {
     pub url: Url,
     /// The raw contents.
     pub bytes: Vec<u8>,
-    /// MIME type, e.g. `text/html`, if known.
+    /// MIME type, e.g. `text/html`, if known. Lowercase, without
+    /// parameters.
     pub content_type: Option<String>,
+    /// The `charset` parameter of an HTTP `Content-Type`, lowercased, if
+    /// there was one. Informational only: see [`Resource::text`].
+    pub charset: Option<String>,
 }
 
 impl Resource {
     /// The contents decoded as UTF-8, with invalid sequences replaced by
-    /// U+FFFD and a leading byte order mark removed.
+    /// U+FFFD and a leading byte order mark removed. This ignores
+    /// [`Resource::charset`].
     pub fn text(&self) -> Cow<'_, str> {
         let bytes = self
             .bytes
             .strip_prefix(b"\xEF\xBB\xBF")
             .unwrap_or(&self.bytes);
         String::from_utf8_lossy(bytes)
+    }
+
+    /// The declared charset, if it is one that [`Resource::text`] will
+    /// decode wrongly: anything other than UTF-8 or its ASCII subset.
+    pub fn unsupported_charset(&self) -> Option<&str> {
+        let label = self.charset.as_deref()?;
+        let utf8 = matches!(
+            label.trim(),
+            "utf-8" | "utf8" | "unicode-1-1-utf-8" | "us-ascii" | "ascii"
+        );
+        (!utf8).then_some(label)
     }
 }
 
@@ -61,6 +97,15 @@ pub enum LoadError {
     Io(String),
     /// The URL's scheme is not one this loader handles. Holds the scheme.
     UnsupportedScheme(String),
+    /// The server answered with a status outside 200–299, after following
+    /// redirects.
+    Http {
+        /// The HTTP status code, e.g. 404.
+        status: u16,
+    },
+    /// The request failed before a response arrived: DNS, connection, TLS,
+    /// timeout, or too many redirects. Holds a description.
+    Network(String),
 }
 
 impl fmt::Display for LoadError {
@@ -71,6 +116,11 @@ impl fmt::Display for LoadError {
             LoadError::UnsupportedScheme(scheme) => {
                 write!(f, "unsupported URL scheme `{scheme}`")
             }
+            LoadError::Http { status } => match status_reason(*status) {
+                Some(reason) => write!(f, "HTTP {status} {reason}"),
+                None => write!(f, "HTTP {status}"),
+            },
+            LoadError::Network(msg) => f.write_str(msg),
         }
     }
 }
@@ -86,12 +136,290 @@ impl From<io::Error> for LoadError {
     }
 }
 
+/// The reason phrase for common HTTP status codes.
+fn status_reason(status: u16) -> Option<&'static str> {
+    Some(match status {
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        408 => "Request Timeout",
+        410 => "Gone",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        501 => "Not Implemented",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => return None,
+    })
+}
+
 /// Load the resource at `url`.
+///
+/// This blocks until the resource has loaded or failed; network requests
+/// give up after [`http::TIMEOUT`].
 pub fn load(url: &Url) -> Result<Resource, LoadError> {
+    if matches!(url.scheme(), "http" | "https") {
+        return http::load_http(url, None);
+    }
+    fetch(&Request::get(url.clone())).map(|(r, _)| r)
+}
+
+/// Load a subresource of the page at `page` (a stylesheet, image, or
+/// font): like [`load`], with the `Referer` browsers send. Some servers
+/// refuse requests without one.
+pub fn load_for(url: &Url, page: &Url) -> Result<Resource, LoadError> {
+    if matches!(url.scheme(), "http" | "https") {
+        if let Some(hit) = cache::get(url) {
+            return Ok(hit);
+        }
+        let resource = http::load_http(url, Some(page))?;
+        cache::put(url, &resource);
+        return Ok(resource);
+    }
+    load(url)
+}
+
+/// A cache of subresources ([`load_for`]) for the page being shown, so
+/// that looking at a document's resources again (after its scripts
+/// changed it) doesn't fetch each one again. Off until [`cache::enable`]
+/// is called; whoever turns it on clears it when a new page loads.
+pub mod cache {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    use super::{Resource, Url};
+
+    /// The most bytes kept; a full cache stops taking entries.
+    const MAX_BYTES: usize = 256 * 1024 * 1024;
+
+    struct Cache {
+        entries: HashMap<String, Resource>,
+        bytes: usize,
+    }
+
+    static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+
+    /// Start caching subresources, with an empty cache.
+    pub fn enable() {
+        if let Ok(mut cache) = CACHE.lock() {
+            *cache = Some(Cache {
+                entries: HashMap::new(),
+                bytes: 0,
+            });
+        }
+    }
+
+    /// Forget everything cached (a new page is loading). Does nothing if
+    /// the cache is off.
+    pub fn clear() {
+        if let Ok(mut cache) = CACHE.lock()
+            && cache.is_some()
+        {
+            *cache = Some(Cache {
+                entries: HashMap::new(),
+                bytes: 0,
+            });
+        }
+    }
+
+    pub(crate) fn get(url: &Url) -> Option<Resource> {
+        CACHE
+            .lock()
+            .ok()?
+            .as_ref()?
+            .entries
+            .get(url.as_str())
+            .cloned()
+    }
+
+    pub(crate) fn put(url: &Url, resource: &Resource) {
+        if let Ok(mut cache) = CACHE.lock()
+            && let Some(cache) = cache.as_mut()
+            && cache.bytes + resource.bytes.len() <= MAX_BYTES
+            && !cache.entries.contains_key(url.as_str())
+        {
+            cache.bytes += resource.bytes.len();
+            cache
+                .entries
+                .insert(url.as_str().to_owned(), resource.clone());
+        }
+    }
+}
+
+/// A request for a document: a `GET`, or a `POST` with a body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    /// Where to send it.
+    pub url: Url,
+    /// For a `POST`: the `Content-Type` and the body.
+    pub body: Option<(String, Vec<u8>)>,
+    /// The page the request comes from, for the `Referer` header.
+    pub referrer: Option<Url>,
+}
+
+impl Request {
+    /// A plain `GET`.
+    pub fn get(url: Url) -> Self {
+        Request {
+            url,
+            body: None,
+            referrer: None,
+        }
+    }
+}
+
+/// Send `request` and return the response with its HTTP status (200 for
+/// other schemes), following redirects. Unlike [`load`], an error status
+/// is not an error: the response body is what a browser shows.
+pub fn fetch(request: &Request) -> Result<(Resource, u16), LoadError> {
+    let url = &request.url;
     match url.scheme() {
-        "file" => load_file(url),
+        "file" => load_file(url).map(|r| (r, 200)),
+        "http" | "https" => http::fetch_http(request),
+        "data" => load_data(url).map(|r| (r, 200)),
         other => Err(LoadError::UnsupportedScheme(other.to_owned())),
     }
+}
+
+/// Send a request made by a page's script. `http` and `https` go to the
+/// network; `data:` URLs are decoded; `file:` URLs are read (the caller
+/// decides whether the page may). The response has no headers except a
+/// `content-type` for the latter two.
+pub fn script_request(request: &http::ScriptRequest) -> Result<http::ScriptResponse, LoadError> {
+    match request.url.scheme() {
+        "http" | "https" => http::script_request(request),
+        "data" | "file" => {
+            let resource = if request.url.scheme() == "data" {
+                load_data(&request.url)?
+            } else {
+                load_file(&request.url)?
+            };
+            Ok(http::ScriptResponse {
+                url: resource.url,
+                status: 200,
+                headers: resource
+                    .content_type
+                    .map(|t| ("content-type".to_owned(), t))
+                    .into_iter()
+                    .collect(),
+                bytes: resource.bytes,
+            })
+        }
+        other => Err(LoadError::UnsupportedScheme(other.to_owned())),
+    }
+}
+
+/// A `data:` URL: `data:[<mediatype>][;base64],<data>`, its data
+/// percent-decoded and, with `;base64`, base64-decoded (whitespace
+/// ignored). The media type defaults to `text/plain`.
+fn load_data(url: &Url) -> Result<Resource, LoadError> {
+    let invalid = || LoadError::Io(format!("malformed data URL `{}`", truncated(url.as_str())));
+    let rest = &url.as_str()["data:".len()..];
+    let (header, data) = rest.split_once(',').ok_or_else(invalid)?;
+    let mut params = header.split(';').map(str::trim);
+    let media = params.next().unwrap_or("").to_ascii_lowercase();
+    let mut base64 = false;
+    let mut charset = None;
+    for p in params {
+        if p.eq_ignore_ascii_case("base64") {
+            base64 = true;
+        } else if let Some((k, v)) = p.split_once('=')
+            && k.trim().eq_ignore_ascii_case("charset")
+        {
+            charset = Some(v.trim().trim_matches('"').to_ascii_lowercase());
+        }
+    }
+    let raw = percent_decode(data);
+    let bytes = if base64 {
+        base64_decode(&raw).ok_or_else(invalid)?
+    } else {
+        raw
+    };
+    Ok(Resource {
+        url: url.clone(),
+        bytes,
+        content_type: Some(if media.is_empty() {
+            "text/plain".to_owned()
+        } else {
+            media
+        }),
+        charset,
+    })
+}
+
+/// The start of a long URL, for messages.
+fn truncated(s: &str) -> String {
+    match s.char_indices().nth(64) {
+        Some((i, _)) => format!("{}…", &s[..i]),
+        None => s.to_owned(),
+    }
+}
+
+/// `%XX` escapes to bytes; anything malformed is kept as is.
+fn percent_decode(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
+        {
+            out.push(h * 16 + l);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn hex(c: u8) -> Option<u8> {
+    (c as char).to_digit(16).map(|d| d as u8)
+}
+
+/// Forgiving base64 (WHATWG Infra): whitespace is skipped, padding is
+/// optional; `None` for other invalid input.
+fn base64_decode(input: &[u8]) -> Option<Vec<u8>> {
+    let mut data: Vec<u8> = input
+        .iter()
+        .copied()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    if data.len().is_multiple_of(4) {
+        while data.last() == Some(&b'=') {
+            data.pop();
+        }
+    }
+    if data.len() % 4 == 1 {
+        return None;
+    }
+    let value = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let mut out = Vec::with_capacity(data.len() * 3 / 4);
+    for chunk in data.chunks(4) {
+        let mut acc = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            acc |= value(c)? << (18 - 6 * i);
+        }
+        let n = chunk.len() - 1;
+        for i in 0..n {
+            out.push((acc >> (16 - 8 * i)) as u8);
+        }
+    }
+    Some(out)
 }
 
 fn load_file(url: &Url) -> Result<Resource, LoadError> {
@@ -103,6 +431,7 @@ fn load_file(url: &Url) -> Result<Resource, LoadError> {
         url: url.clone(),
         bytes,
         content_type: content_type_for(&path).map(str::to_owned),
+        charset: None,
     })
 }
 
@@ -263,6 +592,36 @@ mod tests {
     }
 
     #[test]
+    fn resolve_against_http_bases() {
+        let post = "https://example.com/blog/post?id=7";
+        assert_eq!(
+            resolved(post, "style.css"),
+            "https://example.com/blog/style.css"
+        );
+        assert_eq!(resolved(post, "/a.css"), "https://example.com/a.css");
+        assert_eq!(resolved(post, "../x.css"), "https://example.com/x.css");
+        assert_eq!(
+            resolved(post, "//cdn.example.net/x.css"),
+            "https://cdn.example.net/x.css",
+            "scheme-relative references keep https"
+        );
+        assert_eq!(
+            resolved("http://example.com/a/", "b.css"),
+            "http://example.com/a/b.css"
+        );
+        // A bare host has the path `/`.
+        assert_eq!(
+            resolved("https://example.com", "style.css"),
+            "https://example.com/style.css"
+        );
+        // Ports and userinfo are kept; host case is normalised.
+        assert_eq!(
+            resolved("http://u@EXAMPLE.com:8080/a/b", "c"),
+            "http://u@example.com:8080/a/c"
+        );
+    }
+
+    #[test]
     fn resolve_trims_whitespace_and_rejects_garbage() {
         assert_eq!(
             resolved(PAGE, "  style.css \n"),
@@ -352,8 +711,42 @@ mod tests {
     #[test]
     fn load_unsupported_scheme() {
         assert_eq!(
-            load(&url("https://example.com/")),
-            Err(LoadError::UnsupportedScheme("https".into()))
+            load(&url("ftp://example.com/x.html")),
+            Err(LoadError::UnsupportedScheme("ftp".into()))
+        );
+        assert_eq!(
+            load(&url("mailto:a@example.com")),
+            Err(LoadError::UnsupportedScheme("mailto".into()))
+        );
+    }
+
+    #[test]
+    fn http_errors_display_status_and_reason() {
+        assert_eq!(
+            LoadError::Http { status: 404 }.to_string(),
+            "HTTP 404 Not Found"
+        );
+        assert_eq!(LoadError::Http { status: 599 }.to_string(), "HTTP 599");
+        assert_eq!(
+            LoadError::Network("host not found".into()).to_string(),
+            "host not found"
+        );
+    }
+
+    #[test]
+    fn unsupported_charsets() {
+        let with = |charset: Option<&str>| Resource {
+            url: url("https://example.com/"),
+            bytes: Vec::new(),
+            content_type: Some("text/html".into()),
+            charset: charset.map(str::to_owned),
+        };
+        assert_eq!(with(None).unsupported_charset(), None);
+        assert_eq!(with(Some("utf-8")).unsupported_charset(), None);
+        assert_eq!(with(Some("us-ascii")).unsupported_charset(), None);
+        assert_eq!(
+            with(Some("windows-1252")).unsupported_charset(),
+            Some("windows-1252")
         );
     }
 
@@ -378,7 +771,29 @@ mod tests {
             url: url("file:///x"),
             bytes: b"\xEF\xBB\xBFa\xFFb".to_vec(),
             content_type: None,
+            charset: None,
         };
         assert_eq!(r.text(), "a\u{FFFD}b");
+    }
+
+    #[test]
+    fn data_urls() {
+        let load_str = |s: &str| load(&Url::parse(s).unwrap());
+        let r = load_str("data:,Hello%2C%20World%21").unwrap();
+        assert_eq!(r.bytes, b"Hello, World!");
+        assert_eq!(r.content_type.as_deref(), Some("text/plain"));
+        let r = load_str("data:text/html;charset=UTF-8;base64,PGI+aGk8L2I+").unwrap();
+        assert_eq!(r.text(), "<b>hi</b>");
+        assert_eq!(r.charset.as_deref(), Some("utf-8"));
+        let r = load_str("data:image/png;base64,iVBO Rw0K\nGgo=").unwrap();
+        assert_eq!(r.bytes, b"\x89PNG\r\n\x1a\n");
+        assert_eq!(r.content_type.as_deref(), Some("image/png"));
+        let r = load_str("data:;base64,YQ").unwrap();
+        assert_eq!(r.bytes, b"a", "padding optional");
+        assert!(load_str("data:;base64,a").is_err());
+        assert!(load_str("data:;base64,@@@@").is_err());
+        assert!(load_str("data:no-comma").is_err());
+        let r = load_str("data:,%zz%4").unwrap();
+        assert_eq!(r.bytes, b"%zz%4", "malformed escapes kept");
     }
 }

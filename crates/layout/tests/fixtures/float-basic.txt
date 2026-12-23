@@ -1,0 +1,30 @@
+Block <html> at (0,0) size 400x230
+  Block <body> at (0,0) size 400x210
+    Block <div#c1> at (0,0) size 200x20
+      Block <div#f1> at (0,0) size 60x30
+      Block <div#f2> at (160,0) size 40x50
+      Block <div#f3> at (60,0) size 60x20
+      Block <div#b1.b> at (0,0) size 200x20
+    Block <div#c2> at (0,20) size 200x45
+      Block <div#g1> at (60,20) size 70x25
+      Line at (0,45) size 160x10
+        InlineBlock <i#i1> at (0,45) size 50x10
+        Text " " at (50,50) size 4x0 baseline=50
+        InlineBlock <i#i2> at (54,45) size 50x10
+        Text " " at (104,50) size 4x0 baseline=50
+        InlineBlock <i#i3> at (108,45) size 50x10
+      Line at (0,55) size 200x10
+        InlineBlock <i#i4> at (0,55) size 50x10
+        Text " " at (50,60) size 4x0 baseline=60
+        InlineBlock <i#i5> at (54,55) size 50x10
+    Block <div#c3> at (0,65) size 200x85
+      Block <div#h1> at (0,65) size 50x40
+      Block <div#k1> at (0,105) size 200x10
+      Block <div#h2> at (145,120) size 50x15
+      Block <div#k2> at (0,140) size 200x10
+    Block <div#c4> at (0,150) size 200x40
+      Block <div#m1> at (0,150) size 50x40
+    Block <div#c5> at (0,190) size 200x20
+      Block <div#n1> at (0,190) size 50x40
+      Block <div#n2> at (50,190) size 150x10
+      Block <div#n3> at (50,200) size 100x10

@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<style>
+  body { margin:0 }
+  .card { container-type: inline-size; }
+  .item { height: 10px; width: 50%; }
+  @container (min-width: 300px) { .item { width: 100px; height: 20px } }
+  @container (width < 150px) { .item { width: 10px } }
+  .sized { container: box / size; width: 200px; height: 100px }
+  @container box (orientation: landscape) and (height >= 100px) { .inner { height: 30px } }
+  @container box (aspect-ratio > 3) { .inner { height: 40px } }
+  .inner { width: 50cqw; min-height: 5px; padding-left: 10cqh }
+  .nested { container-type: inline-size; width: 50% }
+  @container (inline-size > 250px) { .deep { width: 7px } }
+  .deep { height: 5px; width: 3px }
+  .flex { display: flex; container-type: inline-size; width: 320px }
+  @container (min-width: 300px) { .fi { flex: 1 } }
+  .fi { height: 5px; width: 20px }
+</style>
+<body>
+  <div id="c1" class="card" style="width:350px"><div id="i1" class="item"></div></div>
+  <div id="c2" class="card" style="width:200px"><div id="i2" class="item"></div></div>
+  <div id="c3" class="card" style="width:100px"><div id="i3" class="item"></div></div>
+  <div id="s1" class="sized"><div id="n1" class="inner"></div></div>
+  <div id="o1" class="card" style="width:400px"><div id="o2" class="nested"><div id="d1" class="deep"></div></div></div>
+  <div id="f1" class="flex"><div id="fa" class="fi"></div><div id="fb" class="fi"></div></div>
+</body>

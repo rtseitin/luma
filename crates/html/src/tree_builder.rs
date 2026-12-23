@@ -8,6 +8,7 @@
 use luma_dom::{Attribute, Document, Element, NodeId};
 
 use crate::ParseError;
+use crate::svg_names::{svg_attr_name, svg_tag_name};
 use crate::tokenizer::{TextMode, Token, Tokenizer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +17,7 @@ enum Mode {
     BeforeHtml,
     BeforeHead,
     InHead,
+    InHeadNoscript,
     AfterHead,
     InBody,
     Text,
@@ -51,6 +53,8 @@ pub(crate) struct TreeBuilder {
     /// Set after `<pre>`, `<listing>`, `<textarea>`: a directly following
     /// newline is dropped.
     ignore_lf: bool,
+    /// Whether the page's scripts will run.
+    scripting: bool,
     errors: Vec<ParseError>,
 }
 
@@ -250,7 +254,7 @@ fn same_attrs(a: &[Attribute], b: &[Attribute]) -> bool {
 // ----- the builder ------------------------------------------------------------
 
 impl TreeBuilder {
-    pub(crate) fn new(tokenizer: Tokenizer) -> Self {
+    pub(crate) fn new(tokenizer: Tokenizer, scripting: bool) -> Self {
         Self {
             tokenizer,
             doc: Document::new(),
@@ -260,6 +264,7 @@ impl TreeBuilder {
             formatting: Vec::new(),
             head: None,
             ignore_lf: false,
+            scripting,
             errors: Vec::new(),
         }
     }
@@ -375,12 +380,74 @@ impl TreeBuilder {
 
     // ----- insertion helpers --------------------------------------------------
 
-    fn insert_element(&mut self, name: &str, attrs: Vec<Attribute>) -> NodeId {
+    fn insert_element(&mut self, name: &str, mut attrs: Vec<Attribute>) -> NodeId {
+        let mut name = name;
+        if name == "svg" || self.in_svg_content() {
+            name = svg_tag_name(name).unwrap_or(name);
+            for attr in &mut attrs {
+                if let Some(adjusted) = svg_attr_name(&attr.name) {
+                    attr.name = adjusted.to_owned();
+                }
+            }
+        }
+        let fostered = self.should_foster(name, &attrs);
         let id = self.doc.create_element(name, attrs);
-        let parent = self.current();
-        self.doc.append_child(parent, id);
+        match fostered.then(|| self.foster_location()).flatten() {
+            Some((parent, Some(table))) => self.doc.insert_before(parent, id, table),
+            Some((parent, None)) => self.doc.append_child(parent, id),
+            None => {
+                let parent = self.current();
+                self.doc.append_child(parent, id);
+            }
+        }
         self.open.push(id);
         id
+    }
+
+    /// Whether inserting element `name` now needs foster parenting
+    /// (HTML §13.2.6.1): the current node is a table part where content
+    /// can't go, and `name` is not a table part (or one of the few elements
+    /// allowed there).
+    fn should_foster(&self, name: &str, attrs: &[Attribute]) -> bool {
+        let in_table_part = matches!(
+            self.current_name(),
+            "table" | "tbody" | "thead" | "tfoot" | "tr"
+        );
+        let allowed = matches!(
+            name,
+            "caption"
+                | "colgroup"
+                | "col"
+                | "tbody"
+                | "thead"
+                | "tfoot"
+                | "tr"
+                | "td"
+                | "th"
+                | "style"
+                | "script"
+                | "template"
+                | "form"
+        ) || (name == "input"
+            && attrs
+                .iter()
+                .any(|a| a.name == "type" && a.value.eq_ignore_ascii_case("hidden")));
+        in_table_part && !allowed
+    }
+
+    /// Where fostered content goes: just before the last open `<table>`,
+    /// in its parent (or at the end of the element below it on the stack
+    /// if it has none).
+    fn foster_location(&self) -> Option<(NodeId, Option<NodeId>)> {
+        let i = self
+            .open
+            .iter()
+            .rposition(|&id| self.name_of(id) == "table")?;
+        let table = self.open[i];
+        match self.doc.get(table).parent() {
+            Some(parent) => Some((parent, Some(table))),
+            None => Some((*self.open.get(i.checked_sub(1)?)?, None)),
+        }
     }
 
     fn insert_void(&mut self, name: &str, attrs: Vec<Attribute>) {
@@ -389,6 +456,37 @@ impl TreeBuilder {
     }
 
     fn insert_text(&mut self, text: &str) {
+        let in_table_part = matches!(
+            self.current_name(),
+            "table" | "tbody" | "thead" | "tfoot" | "tr"
+        );
+        // Whitespace stays in the table; other text is fostered out.
+        if in_table_part
+            && !text.chars().all(is_ws)
+            && let Some((parent, before)) = self.foster_location()
+        {
+            match before {
+                Some(table) => {
+                    // Merge with a text node already just before the table.
+                    let prev = self.doc.get(table).prev_sibling();
+                    match prev.filter(|&p| self.doc.get(p).is_text()) {
+                        Some(p) => {
+                            if let luma_dom::NodeData::Text(t) = &mut self.doc.get_mut(p).data {
+                                t.push_str(text);
+                            }
+                        }
+                        None => {
+                            let id = self.doc.create_text(text);
+                            self.doc.insert_before(parent, id, table);
+                        }
+                    }
+                }
+                None => {
+                    self.doc.append_text(parent, text);
+                }
+            }
+            return;
+        }
         let parent = self.current();
         self.doc.append_text(parent, text);
     }
@@ -426,6 +524,17 @@ impl TreeBuilder {
         self.tokenizer.set_text_mode(mode);
         self.original_mode = self.mode;
         self.mode = Mode::Text;
+    }
+
+    /// Whether new elements are SVG: the nearest open `svg`, `math`, or
+    /// `foreignObject` (whose content is HTML again) is an `svg`.
+    fn in_svg_content(&self) -> bool {
+        self.open
+            .iter()
+            .rev()
+            .map(|&id| self.name_of(id))
+            .find(|n| matches!(*n, "svg" | "math" | "foreignObject"))
+            == Some("svg")
     }
 
     fn in_foreign_content(&self) -> bool {
@@ -657,6 +766,7 @@ impl TreeBuilder {
             Mode::BeforeHtml => self.before_html(tok),
             Mode::BeforeHead => self.before_head(tok),
             Mode::InHead => self.in_head(tok),
+            Mode::InHeadNoscript => self.in_head_noscript(tok),
             Mode::AfterHead => self.after_head(tok),
             Mode::InBody => self.in_body(tok),
             Mode::Text => self.text(tok),
@@ -794,6 +904,10 @@ impl TreeBuilder {
             {
                 self.generic_raw(&name, attrs, TextMode::RawText);
             }
+            Token::StartTag { name, attrs, .. } if name == "noscript" => {
+                self.insert_element(&name, attrs);
+                self.mode = Mode::InHeadNoscript;
+            }
             Token::StartTag { ref name, .. } if name == "head" => {
                 self.error("unexpected-start-tag");
             }
@@ -805,6 +919,41 @@ impl TreeBuilder {
                 self.error("unexpected-end-tag");
             }
             other => self.in_head_anything_else(other),
+        }
+    }
+
+    /// Inside a `<noscript>` in the head. With script it is only text, so
+    /// what can't be in a head is dropped; without, that starts the body.
+    fn in_head_noscript(&mut self, tok: Token) {
+        match tok {
+            Token::EndTag { ref name } if name == "noscript" => {
+                self.open.pop();
+                self.mode = Mode::InHead;
+            }
+            Token::Comment(_) => self.in_head(tok),
+            Token::Text(ref t) if split_leading_ws(t).1.is_empty() => self.in_head(tok),
+            Token::StartTag { ref name, .. }
+                if matches!(
+                    name.as_str(),
+                    "basefont" | "bgsound" | "link" | "meta" | "noframes" | "style"
+                ) =>
+            {
+                self.in_head(tok);
+            }
+            _ => {
+                self.error("unexpected-token-in-head-noscript");
+                let ends = match &tok {
+                    Token::Eof => true,
+                    Token::EndTag { name } => matches!(name.as_str(), "head" | "body" | "html"),
+                    Token::StartTag { name, .. } => name == "body" || !self.scripting,
+                    _ => !self.scripting,
+                };
+                if ends {
+                    self.open.pop();
+                    self.mode = Mode::InHead;
+                    self.process(tok);
+                }
+            }
         }
     }
 
@@ -1196,7 +1345,9 @@ impl TreeBuilder {
                 }
                 self.insert_void(&name, attrs);
             }
-            "image" => {
+            // `<image>` means `<img>` in HTML, but is SVG's own element
+            // inside `<svg>`.
+            "image" if !self.in_svg_content() => {
                 self.error("unexpected-start-tag");
                 self.in_body_start("img".to_owned(), attrs, self_closing);
             }
@@ -1410,7 +1561,8 @@ impl TreeBuilder {
     fn any_other_end_tag(&mut self, name: &str) {
         for i in (0..self.open.len()).rev() {
             let node = self.open[i];
-            if self.name_of(node) == name {
+            // SVG elements keep camel-case names; end tags are lowercased.
+            if self.name_of(node).eq_ignore_ascii_case(name) {
                 self.generate_implied_end_tags(Some(name));
                 if self.current() != node {
                     self.error("unexpected-end-tag");

@@ -1,0 +1,16 @@
+Block <html> at (0,0) size 400x160
+  Block <body> at (0,0) size 400x160
+    Flex <div.row> at (0,0) size 400x60
+      Block <div#st> at (0,0) size 40x60
+      Block <div#fs> at (40,0) size 40x10
+      Block <div#fe> at (80,50) size 40x10
+      Block <div#ce> at (120,25) size 40x10
+      Block <div#mx> at (160,0) size 40x25
+      Block <div#mg> at (200,5) size 40x40
+    Flex <div.row> at (0,65) size 400x60
+      Block <div#am> at (133,85) size 40x20
+      Block <div#at> at (306,105) size 40x20
+      Block <div#pd> at (353,90) size 40x10
+    Flex <div#auto> at (0,130) size 400x30
+      Block <div#t1> at (0,150) size 20x10
+      Block <div#t2> at (20,145) size 20x15

@@ -109,24 +109,44 @@ pub enum PseudoClass {
     Is(Vec<Selector>),
     /// `:where(list)` (forgiving, zero specificity)
     Where(Vec<Selector>),
+    /// `:has(relative list)`: each entry is a selector relative to the
+    /// subject through a combinator (`>`, `+`, `~`, or descendant).
+    Has(Vec<(Combinator, Selector)>),
     /// `:link`
     Link,
     /// `:any-link`
     AnyLink,
-    /// `:visited` (never matches)
+    /// `:visited` (never matches: there is no history to consult)
     Visited,
-    /// `:hover` (never matches)
+    /// `:hover`
     Hover,
-    /// `:active` (never matches)
+    /// `:active`
     Active,
-    /// `:focus`, `:focus-visible`, `:focus-within` (never match)
+    /// `:focus` and `:focus-visible`
     Focus,
+    /// `:focus-within`
+    FocusWithin,
     /// `:enabled`
     Enabled,
     /// `:disabled`
     Disabled,
     /// `:checked`
     Checked,
+    /// `:required`
+    Required,
+    /// `:optional`
+    Optional,
+    /// `:placeholder-shown`
+    PlaceholderShown,
+    /// `:lang(en, fr)`, lowercased.
+    Lang(Vec<String>),
+    /// `:dir(rtl)` (`true`) or `:dir(ltr)`.
+    Dir(bool),
+    /// `:defined`. Every element counts as defined.
+    Defined,
+    /// A pseudo-class browsers know whose state Luma doesn't have
+    /// (`:autofill`, `:fullscreen`, ...): never matches.
+    Never,
 }
 
 /// The `an+b` argument of the `:nth-*` pseudo-classes.
@@ -163,6 +183,10 @@ pub enum PseudoElement {
     FirstLine,
     /// `::first-letter`
     FirstLetter,
+    /// One that browsers know and Luma doesn't style (`::backdrop`,
+    /// `::selection`, ...). Its rules are kept valid, for the other
+    /// selectors in the list, but apply to nothing.
+    Other,
 }
 
 /// Combinators between compounds.
@@ -176,6 +200,8 @@ pub enum Combinator {
     NextSibling,
     /// `~`: any preceding sibling.
     SubsequentSibling,
+    /// `::part()`: the host of the shadow tree the element is in.
+    Part,
 }
 
 /// Selector specificity `(ids, classes/attributes/pseudo-classes,
@@ -194,6 +220,8 @@ impl Specificity {
 struct Cursor<'a> {
     items: &'a [ComponentValue],
     pos: usize,
+    /// What `&` stands for: the selectors of the enclosing style rule.
+    parent: &'a [Selector],
 }
 
 impl<'a> Cursor<'a> {
@@ -207,6 +235,19 @@ impl<'a> Cursor<'a> {
 
     fn bump(&mut self) {
         self.pos += 1;
+    }
+
+    /// The names in the `::part()` that comes next, if one does.
+    fn part(&self) -> Option<&[ComponentValue]> {
+        match self.items.get(self.pos..)? {
+            [
+                ComponentValue::Token(Token::Colon),
+                ComponentValue::Token(Token::Colon),
+                ComponentValue::Function { name, args },
+                ..,
+            ] if name.eq_ignore_ascii_case("part") => Some(args),
+            _ => None,
+        }
     }
 
     fn at_end(&self) -> bool {
@@ -231,24 +272,163 @@ fn split_commas(items: &[ComponentValue]) -> Vec<&[ComponentValue]> {
 
 /// Parse a selector list. `None` if any selector is invalid.
 pub(crate) fn parse_selector_list(items: &[ComponentValue]) -> Option<Vec<Selector>> {
-    let parts = split_commas(items);
-    let mut out = Vec::with_capacity(parts.len());
-    for part in parts {
-        out.push(parse_complex(part)?);
-    }
-    Some(out)
+    parse_list(items, &[])
 }
 
-/// Forgiving list (`:is()`, `:where()`): invalid selectors are dropped.
-fn parse_forgiving_list(items: &[ComponentValue]) -> Vec<Selector> {
+fn parse_list(items: &[ComponentValue], parent: &[Selector]) -> Option<Vec<Selector>> {
     split_commas(items)
         .into_iter()
-        .filter_map(parse_complex)
+        .map(|part| parse_complex(part, parent))
         .collect()
 }
 
-fn parse_complex(items: &[ComponentValue]) -> Option<Selector> {
-    let mut cur = Cursor { items, pos: 0 };
+/// Nested rules can double what they refer to at each level; selectors
+/// past this specificity are dropped.
+const MAX_NESTED_SPECIFICITY: u32 = 1000;
+
+/// Parse the selector list of a rule nested in one for `parent`, giving
+/// selectors that stand on their own.
+pub(crate) fn parse_nested_list(
+    items: &[ComponentValue],
+    parent: &[Selector],
+) -> Option<Vec<Selector>> {
+    split_commas(items)
+        .into_iter()
+        .map(|part| {
+            let s = parse_nested(part, parent)?;
+            let Specificity(a, b, c) = s.specificity;
+            (a.max(b).max(c) <= MAX_NESTED_SPECIFICITY).then_some(s)
+        })
+        .collect()
+}
+
+fn is_nesting(cv: &ComponentValue) -> bool {
+    matches!(cv, ComponentValue::Token(Token::Delim('&')))
+}
+
+fn parse_nested(part: &[ComponentValue], parent: &[Selector]) -> Option<Selector> {
+    fn mentions_parent(cv: &ComponentValue) -> bool {
+        match cv {
+            ComponentValue::Function { args, .. } => args.iter().any(mentions_parent),
+            cv => is_nesting(cv),
+        }
+    }
+    let part = &part[part.iter().position(|c| !c.is_whitespace())?..];
+    // One plain parent selector is spelled out, which matches faster than
+    // `:is()` and means the same at the start of a selector.
+    let outer = match parent {
+        [one] if one.pseudo_element.is_none() => one.clone(),
+        _ => Selector::is(parent)?,
+    };
+    if !part.iter().any(mentions_parent) {
+        let (combinator, rest) = leading_combinator(part);
+        return Some(parse_complex(rest, parent)?.inside(combinator, outer));
+    }
+    if is_nesting(&part[0]) && !part[1..].iter().any(mentions_parent) {
+        // `&.x > y`: parse `*.x > y`, then make the `*` the parent.
+        let mut standalone = vec![ComponentValue::Token(Token::Delim('*'))];
+        standalone.extend_from_slice(&part[1..]);
+        let mut s = parse_complex(&standalone, parent)?;
+        let last = s.compounds.last_mut()?;
+        last.parts.remove(0);
+        last.parts.extend(outer.compounds[0].parts.iter().cloned());
+        s.compounds.extend_from_slice(&outer.compounds[1..]);
+        s.combinators.extend_from_slice(&outer.combinators);
+        s.specificity = s.specificity.add(outer.specificity);
+        return Some(s);
+    }
+    let (combinator, rest) = leading_combinator(part);
+    let s = parse_complex(rest, parent)?;
+    Some(if rest.len() < part.len() {
+        s.inside(combinator, outer)
+    } else {
+        s
+    })
+}
+
+/// The combinator a relative selector starts with, and the rest of it.
+fn leading_combinator(part: &[ComponentValue]) -> (Combinator, &[ComponentValue]) {
+    match part.first() {
+        Some(ComponentValue::Token(Token::Delim('>'))) => (Combinator::Child, &part[1..]),
+        Some(ComponentValue::Token(Token::Delim('+'))) => (Combinator::NextSibling, &part[1..]),
+        Some(ComponentValue::Token(Token::Delim('~'))) => {
+            (Combinator::SubsequentSibling, &part[1..])
+        }
+        _ => (Combinator::Descendant, part),
+    }
+}
+
+impl Selector {
+    /// `:is(list)`. Pseudo-elements can't be in it; `None` if nothing is
+    /// left.
+    fn is(list: &[Selector]) -> Option<Selector> {
+        let list: Vec<Selector> = list
+            .iter()
+            .filter(|s| s.pseudo_element.is_none())
+            .cloned()
+            .collect();
+        let part = SimpleSelector::PseudoClass(PseudoClass::Is(list));
+        let specificity = simple_specificity(&part);
+        let SimpleSelector::PseudoClass(PseudoClass::Is(list)) = &part else {
+            return None;
+        };
+        (!list.is_empty()).then(|| Selector {
+            compounds: vec![Compound {
+                parts: vec![part.clone()],
+            }],
+            combinators: Vec::new(),
+            pseudo_element: None,
+            specificity,
+        })
+    }
+
+    /// `outer combinator self`.
+    fn inside(mut self, combinator: Combinator, outer: Selector) -> Selector {
+        self.compounds.extend(outer.compounds);
+        self.combinators.push(combinator);
+        self.combinators.extend(outer.combinators);
+        self.specificity = self.specificity.add(outer.specificity);
+        self
+    }
+}
+
+/// Forgiving list (`:is()`, `:where()`): invalid selectors are dropped.
+fn parse_forgiving_list(items: &[ComponentValue], parent: &[Selector]) -> Vec<Selector> {
+    split_commas(items)
+        .into_iter()
+        .filter_map(|part| parse_complex(part, parent))
+        .collect()
+}
+
+/// A `:has()` argument: relative selectors, each starting with an optional
+/// combinator (descendant if none). Pseudo-elements and nested `:has()`
+/// are invalid there.
+fn parse_relative_list(
+    items: &[ComponentValue],
+    parent: &[Selector],
+) -> Option<Vec<(Combinator, Selector)>> {
+    split_commas(items)
+        .into_iter()
+        .map(|part| {
+            let start = part.iter().position(|c| !c.is_whitespace())?;
+            let (combinator, rest) = leading_combinator(&part[start..]);
+            let sel = parse_complex(rest, parent)?;
+            let nested = sel
+                .compounds
+                .iter()
+                .flat_map(|c| &c.parts)
+                .any(|p| matches!(p, SimpleSelector::PseudoClass(PseudoClass::Has(_))));
+            (sel.pseudo_element.is_none() && !nested).then_some((combinator, sel))
+        })
+        .collect()
+}
+
+fn parse_complex(items: &[ComponentValue], parent: &[Selector]) -> Option<Selector> {
+    let mut cur = Cursor {
+        items,
+        pos: 0,
+        parent,
+    };
     cur.skip_ws();
     if cur.at_end() {
         return None;
@@ -260,7 +440,8 @@ fn parse_complex(items: &[ComponentValue]) -> Option<Selector> {
     let mut pseudo_element;
 
     loop {
-        let (compound, pe) = parse_compound(&mut cur)?;
+        let after_part = combinators.last() == Some(&Combinator::Part);
+        let (compound, pe) = parse_compound(&mut cur, after_part)?;
         compounds.push(compound);
         pseudo_element = pe;
 
@@ -273,9 +454,10 @@ fn parse_complex(items: &[ComponentValue]) -> Option<Selector> {
             ComponentValue::Token(Token::Delim('+')) => Combinator::NextSibling,
             ComponentValue::Token(Token::Delim('~')) => Combinator::SubsequentSibling,
             _ if saw_ws => Combinator::Descendant,
+            _ if cur.part().is_some() => Combinator::Part,
             _ => return None,
         };
-        if combinator != Combinator::Descendant {
+        if !matches!(combinator, Combinator::Descendant | Combinator::Part) {
             cur.bump();
             cur.skip_ws();
         }
@@ -306,9 +488,27 @@ fn parse_complex(items: &[ComponentValue]) -> Option<Selector> {
     })
 }
 
-fn parse_compound(cur: &mut Cursor<'_>) -> Option<(Compound, Option<PseudoElement>)> {
+/// Parse a compound selector. `::part(name)` ends one and, `after_part`,
+/// starts the next, as `[part~=name]`.
+fn parse_compound(
+    cur: &mut Cursor<'_>,
+    after_part: bool,
+) -> Option<(Compound, Option<PseudoElement>)> {
     let mut parts = Vec::new();
     let mut pseudo_element = None;
+
+    if after_part {
+        for name in cur.part()?.iter().filter(|cv| !cv.is_whitespace()) {
+            parts.push(SimpleSelector::Attribute(AttrSelector {
+                name: "part".to_owned(),
+                op: Some((AttrOp::Includes, name.as_ident()?.to_owned())),
+                case_insensitive: false,
+            }));
+        }
+        (0..3).for_each(|_| cur.bump());
+    } else if cur.part().is_some() {
+        parts.push(SimpleSelector::Universal);
+    }
 
     match cur.peek() {
         Some(ComponentValue::Token(Token::Ident(name))) => {
@@ -322,8 +522,18 @@ fn parse_compound(cur: &mut Cursor<'_>) -> Option<(Compound, Option<PseudoElemen
         _ => {}
     }
 
-    while pseudo_element.is_none() {
+    while pseudo_element.is_none() && cur.part().is_none() {
         match cur.peek() {
+            Some(cv) if is_nesting(cv) => {
+                // Outside any rule, `&` is the root.
+                let part = match Selector::is(cur.parent) {
+                    Some(mut s) => s.compounds.remove(0).parts.remove(0),
+                    None if cur.parent.is_empty() => SimpleSelector::PseudoClass(PseudoClass::Root),
+                    None => return None,
+                };
+                parts.push(part);
+                cur.bump();
+            }
             Some(ComponentValue::Token(Token::Hash { value, is_id: true })) => {
                 parts.push(SimpleSelector::Id(value.clone()));
                 cur.bump();
@@ -348,11 +558,33 @@ fn parse_compound(cur: &mut Cursor<'_>) -> Option<(Compound, Option<PseudoElemen
                 match cur.peek() {
                     Some(ComponentValue::Token(Token::Colon)) => {
                         cur.bump();
-                        let Some(ComponentValue::Token(Token::Ident(name))) = cur.peek() else {
-                            return None;
-                        };
-                        pseudo_element = Some(parse_pseudo_element(name)?);
+                        pseudo_element = Some(match cur.peek() {
+                            Some(ComponentValue::Token(Token::Ident(name))) => {
+                                parse_pseudo_element(name)?
+                            }
+                            Some(ComponentValue::Function { name, .. })
+                                if matches!(
+                                    name.to_ascii_lowercase().as_str(),
+                                    "slotted"
+                                        | "highlight"
+                                        | "picker"
+                                        | "view-transition-group"
+                                        | "view-transition-image-pair"
+                                        | "view-transition-old"
+                                        | "view-transition-new"
+                                ) =>
+                            {
+                                PseudoElement::Other
+                            }
+                            _ => return None,
+                        });
                         cur.bump();
+                        // `::-webkit-scrollbar-thumb:hover`
+                        if pseudo_element == Some(PseudoElement::Other) {
+                            while !cur.at_end() {
+                                cur.bump();
+                            }
+                        }
                     }
                     Some(ComponentValue::Token(Token::Ident(name))) => {
                         let lower = name.to_ascii_lowercase();
@@ -372,6 +604,7 @@ fn parse_compound(cur: &mut Cursor<'_>) -> Option<(Compound, Option<PseudoElemen
                         parts.push(SimpleSelector::PseudoClass(parse_functional_pseudo(
                             &name.to_ascii_lowercase(),
                             args,
+                            cur.parent,
                         )?));
                         cur.bump();
                     }
@@ -392,6 +625,7 @@ fn parse_attr(content: &[ComponentValue]) -> Option<AttrSelector> {
     let mut cur = Cursor {
         items: content,
         pos: 0,
+        parent: &[],
     };
     cur.skip_ws();
     let Some(ComponentValue::Token(Token::Ident(name))) = cur.peek() else {
@@ -466,6 +700,22 @@ fn parse_pseudo_element(name: &str) -> Option<PseudoElement> {
         "after" => PseudoElement::After,
         "first-line" => PseudoElement::FirstLine,
         "first-letter" => PseudoElement::FirstLetter,
+        "backdrop"
+        | "selection"
+        | "placeholder"
+        | "marker"
+        | "file-selector-button"
+        | "cue"
+        | "details-content"
+        | "grammar-error"
+        | "spelling-error"
+        | "target-text"
+        | "scroll-marker"
+        | "scroll-marker-group"
+        | "checkmark"
+        | "picker-icon"
+        | "view-transition" => PseudoElement::Other,
+        name if name.starts_with("-webkit-") => PseudoElement::Other,
         _ => return None,
     })
 }
@@ -485,29 +735,89 @@ fn parse_pseudo_class(name: &str) -> Option<PseudoClass> {
         "visited" => PseudoClass::Visited,
         "hover" => PseudoClass::Hover,
         "active" => PseudoClass::Active,
-        "focus" | "focus-visible" | "focus-within" => PseudoClass::Focus,
+        "focus" | "focus-visible" => PseudoClass::Focus,
+        "focus-within" => PseudoClass::FocusWithin,
         "enabled" => PseudoClass::Enabled,
         "disabled" => PseudoClass::Disabled,
         "checked" => PseudoClass::Checked,
+        "required" => PseudoClass::Required,
+        "optional" => PseudoClass::Optional,
+        "placeholder-shown" => PseudoClass::PlaceholderShown,
+        "defined" => PseudoClass::Defined,
+        "scope" => PseudoClass::Root,
+        "host"
+        | "target"
+        | "autofill"
+        | "-webkit-autofill"
+        | "fullscreen"
+        | "-webkit-full-screen"
+        | "modal"
+        | "popover-open"
+        | "open"
+        | "invalid"
+        | "valid"
+        | "user-invalid"
+        | "user-valid"
+        | "in-range"
+        | "out-of-range"
+        | "indeterminate"
+        | "default"
+        | "read-only"
+        | "read-write"
+        | "picture-in-picture"
+        | "playing"
+        | "paused"
+        | "muted"
+        | "future"
+        | "past"
+        | "target-within"
+        | "local-link" => PseudoClass::Never,
         _ => return None,
     })
 }
 
-fn parse_functional_pseudo(name: &str, args: &[ComponentValue]) -> Option<PseudoClass> {
+fn parse_functional_pseudo(
+    name: &str,
+    args: &[ComponentValue],
+    parent: &[Selector],
+) -> Option<PseudoClass> {
     Some(match name {
         "nth-child" => PseudoClass::NthChild(parse_nth(args)?),
         "nth-last-child" => PseudoClass::NthLastChild(parse_nth(args)?),
         "nth-of-type" => PseudoClass::NthOfType(parse_nth(args)?),
         "nth-last-of-type" => PseudoClass::NthLastOfType(parse_nth(args)?),
         "not" => {
-            let list = parse_selector_list(args)?;
+            let list = parse_list(args, parent)?;
             if list.iter().any(|s| s.pseudo_element.is_some()) {
                 return None;
             }
             PseudoClass::Not(list)
         }
-        "is" => PseudoClass::Is(parse_forgiving_list(args)),
-        "where" => PseudoClass::Where(parse_forgiving_list(args)),
+        "is" | "-webkit-any" | "matches" => PseudoClass::Is(parse_forgiving_list(args, parent)),
+        "has" => {
+            let list = parse_relative_list(args, parent)?;
+            if list.is_empty() {
+                return None;
+            }
+            PseudoClass::Has(list)
+        }
+        "lang" => PseudoClass::Lang(
+            args.iter()
+                .filter_map(|cv| match cv {
+                    ComponentValue::Token(Token::Ident(s) | Token::Str(s)) => {
+                        Some(s.to_ascii_lowercase())
+                    }
+                    _ => None,
+                })
+                .collect(),
+        ),
+        "dir" => PseudoClass::Dir(
+            args.iter()
+                .find_map(ComponentValue::as_ident)?
+                .eq_ignore_ascii_case("rtl"),
+        ),
+        "host" | "host-context" | "state" | "active-view-transition-type" => PseudoClass::Never,
+        "where" => PseudoClass::Where(parse_forgiving_list(args, parent)),
         _ => return None,
     })
 }
@@ -585,6 +895,11 @@ fn simple_specificity(s: &SimpleSelector) -> Specificity {
                 list.iter().map(|s| s.specificity).max().unwrap_or_default()
             }
             PseudoClass::Where(_) => Specificity(0, 0, 0),
+            PseudoClass::Has(list) => list
+                .iter()
+                .map(|(_, s)| s.specificity)
+                .max()
+                .unwrap_or_default(),
             _ => Specificity(0, 1, 0),
         },
     }
@@ -691,15 +1006,41 @@ impl fmt::Display for SimpleSelector {
                     write_list(f, l)?;
                     f.write_str(")")
                 }
+                PseudoClass::Has(l) => {
+                    f.write_str(":has(")?;
+                    for (i, (c, s)) in l.iter().enumerate() {
+                        if i > 0 {
+                            f.write_str(", ")?;
+                        }
+                        match c {
+                            Combinator::Child => f.write_str("> ")?,
+                            Combinator::NextSibling => f.write_str("+ ")?,
+                            Combinator::SubsequentSibling => f.write_str("~ ")?,
+                            Combinator::Descendant | Combinator::Part => {}
+                        }
+                        write!(f, "{s}")?;
+                    }
+                    f.write_str(")")
+                }
                 PseudoClass::Link => f.write_str(":link"),
                 PseudoClass::AnyLink => f.write_str(":any-link"),
                 PseudoClass::Visited => f.write_str(":visited"),
                 PseudoClass::Hover => f.write_str(":hover"),
                 PseudoClass::Active => f.write_str(":active"),
                 PseudoClass::Focus => f.write_str(":focus"),
+                PseudoClass::FocusWithin => f.write_str(":focus-within"),
                 PseudoClass::Enabled => f.write_str(":enabled"),
                 PseudoClass::Disabled => f.write_str(":disabled"),
                 PseudoClass::Checked => f.write_str(":checked"),
+                PseudoClass::Required => f.write_str(":required"),
+                PseudoClass::Optional => f.write_str(":optional"),
+                PseudoClass::PlaceholderShown => f.write_str(":placeholder-shown"),
+                PseudoClass::Lang(langs) => write!(f, ":lang({})", langs.join(", ")),
+                PseudoClass::Dir(rtl) => {
+                    write!(f, ":dir({})", if *rtl { "rtl" } else { "ltr" })
+                }
+                PseudoClass::Defined => f.write_str(":defined"),
+                PseudoClass::Never => f.write_str(":not(*)"),
             },
         }
     }
@@ -723,6 +1064,7 @@ impl fmt::Display for PseudoElement {
             PseudoElement::After => "::after",
             PseudoElement::FirstLine => "::first-line",
             PseudoElement::FirstLetter => "::first-letter",
+            PseudoElement::Other => "::-luma-unsupported",
         })
     }
 }
@@ -734,6 +1076,7 @@ impl fmt::Display for Combinator {
             Combinator::Child => " > ",
             Combinator::NextSibling => " + ",
             Combinator::SubsequentSibling => " ~ ",
+            Combinator::Part => "::part ",
         })
     }
 }

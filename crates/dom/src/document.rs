@@ -43,6 +43,13 @@ impl Document {
         self.nodes.len()
     }
 
+    /// The id of the node at `index` in the arena (see [`NodeId::index`]),
+    /// if there is one. For code that keeps node handles as plain numbers,
+    /// such as script bindings.
+    pub fn node_id(&self, index: usize) -> Option<NodeId> {
+        (index < self.nodes.len()).then_some(NodeId(index as u32))
+    }
+
     // ----- allocation -------------------------------------------------------
 
     fn alloc(&mut self, data: NodeData) -> NodeId {

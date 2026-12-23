@@ -1,0 +1,77 @@
+#data
+<table>text<tr><td>cell</td></tr></table>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     "text"
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "cell"
+
+#data
+<table><tr><p>para</p><td>x</td></tr></table>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <p>
+|       "para"
+|     <table>
+|       <tbody>
+|         <tr>
+|           <td>
+|             "x"
+
+#data
+<table> <tr> <td>a</td> </tr> </table>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <table>
+|       " "
+|       <tbody>
+|         <tr>
+|           " "
+|           <td>
+|             "a"
+|           " "
+|         " "
+
+#data
+<div><table>a<b>b</b>c<td>d</td></table></div>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <div>
+|       "a"
+|       <b>
+|         "b"
+|       "c"
+|       <table>
+|         <tbody>
+|           <tr>
+|             <td>
+|               "d"
+
+#data
+<table><input type=hidden name=x><input type=text></table>
+#errors
+#document
+| <html>
+|   <head>
+|   <body>
+|     <input>
+|       type="text"
+|     <table>
+|       <input>
+|         name="x"
+|         type="hidden"

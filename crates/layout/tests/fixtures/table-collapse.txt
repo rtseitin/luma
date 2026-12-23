@@ -1,0 +1,59 @@
+Block <html> at (0,0) size 400x129
+  Block <body> at (0,0) size 400x129
+    Block <div#w1.w> at (0,0) size 84x44
+      TableWrapper <table> at (0,0) size 84x44
+        Block <table> at (2,3) size 79x39
+          Block <tbody> at (2,3) size 79x39
+            Block <tr> at (2,3) size 79x20
+              Block <td> at (6,7) size 30x13
+                Line at (6,8.5) size 30x10
+                  InlineBlock <i#a1> at (6,8.5) size 30x10
+              Block <td> at (46,8) size 30x10
+                Line at (46,8) size 30x10
+                  InlineBlock <i#a2> at (46,8) size 30x10
+            Block <tr> at (2,23) size 79x19
+              Block <td> at (6,26) size 32x12
+                Line at (6,27) size 32x10
+                  InlineBlock <i#a3> at (6,27) size 30x10
+              Block <td> at (44,28) size 33x10
+                Line at (44,28) size 33x10
+                  InlineBlock <i#a4> at (44,28) size 30x10
+    Block <div#w2.w> at (0,44) size 206x28
+      TableWrapper <table> at (0,44) size 206x28
+        Block <caption> at (0,44) size 206x10
+          Line at (0,44) size 206x10
+            InlineBlock <i#cap> at (88,44) size 30x10
+        Block <table> at (1,55) size 205x16
+          Block <tbody> at (1,55) size 205x16
+            Block <tr> at (1,55) size 205x16
+              Block <td> at (4,58) size 97.94x10
+                Line at (4,58) size 97.94x10
+                  InlineBlock <i#b1> at (4,58) size 30x10
+              Block <td> at (107.94,57) size 96.06x12
+                Line at (107.94,58) size 96.06x10
+                  InlineBlock <i#b2> at (107.94,58) size 30x10
+    Block <div#w3.w> at (0,72) size 72.5x39
+      TableWrapper <table> at (0,72) size 72.5x39
+        Block <table> at (1.5,73.5) size 69.5x36
+          Block <tbody> at (1.5,73.5) size 69.5x36
+            Block <tr> at (1.5,73.5) size 69.5x18
+              Block <td> at (5,77) size 30x10
+                Line at (5,77) size 30x10
+                  InlineBlock <i#c1> at (5,77) size 30x10
+              Block <td> at (39,75.5) size 30x14
+                Line at (39,77.5) size 30x10
+                  InlineBlock <i#c2> at (39,77.5) size 30x10
+            Block <tr> at (1.5,91.5) size 69.5x18
+              Block <td> at (5,96) size 62.5x10
+                Line at (5,96) size 62.5x10
+                  InlineBlock <i#c3> at (5,96) size 30x10
+    TableWrapper <div#x> at (0,111) size 42x18
+      Block <div#x> at (0,111) size 42x18
+        Block at (4,115) size 34x10
+          Block <div#y> at (4,115) size 30x10
+            Line at (4,115) size 30x10
+              InlineBlock <i> at (4,115) size 30x10
+          Block at (38,115) size 0x10
+            Line at (38,115) size 0x10
+              Inline <span#z> at (38,120) size 0x0
+                Text "text" at (38,120) size 0x0 baseline=120

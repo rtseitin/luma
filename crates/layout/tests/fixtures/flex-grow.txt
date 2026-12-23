@@ -1,0 +1,17 @@
+Block <html> at (0,0) size 400x80
+  Block <body> at (0,0) size 400x80
+    Flex <div#grow> at (0,0) size 400x20
+      Block <div#g1> at (0,0) size 90x20
+      Block <div#g2> at (90,0) size 270x20
+      Block <div#g3> at (360,0) size 40x20
+    Flex <div#shrink> at (0,20) size 300x20
+      Block <div#s1> at (0,20) size 50x20
+      Block <div#s2> at (50,20) size 250x20
+    Flex <div#freeze> at (0,40) size 200x20
+      Block <div#f1> at (0,40) size 150x20
+      Block <div#f2> at (150,40) size 0x20
+      Block <div#f3> at (150,40) size 100x20
+    Flex <div#flex1> at (0,60) size 400x20
+      Block <div#e1> at (10,60) size 70x20
+      Block <div#e2> at (90,60) size 50x20
+      Block <div#e3> at (140,60) size 260x20

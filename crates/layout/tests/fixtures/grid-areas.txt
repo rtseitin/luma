@@ -1,0 +1,27 @@
+Block <html> at (0,0) size 400x400
+  Block <body> at (0,0) size 400x400
+    Grid <div#shell> at (0,0) size 400x160
+      Block <div#h> at (0,0) size 400x30
+      Block <div#m> at (85,35) size 315x100
+      Block <div#n> at (0,35) size 80x100
+      Block <div#f> at (0,140) size 400x20
+    Grid <div#align> at (0,170) size 400x80
+      Block <div#s1> at (0,170) size 20x10
+      Block <div#s2> at (140,185) size 20x10
+      Block <div#s3> at (280,200) size 20x10
+      Block <div#s4> at (0,210) size 100x40
+      Block <div#s5> at (135,220) size 30x20
+      Block <div#s6> at (205,215) size 90x0
+    Grid <div#pct> at (0,260) size 400x100
+      Block <div#p1> at (0,260) size 200x100
+        Block <div#p1c> at (0,260) size 200x50
+      Block <div#p2> at (200,260) size 200x30
+    Flex <div#flexin> at (0,370) size 400x10
+      Grid <div#gi> at (0,370) size 75x10
+        Block <div#gi1> at (0,370) size 30x10
+        Block <div#gi2> at (35,370) size 40x10
+      Block <div#fx> at (75,370) size 325x10
+    Grid <div#gridflex> at (0,390) size 400x10
+      Flex <div#fl> at (0,390) size 150x10
+        Block <div#fl1> at (0,390) size 20x10
+        Block <div#fl2> at (130,390) size 20x10

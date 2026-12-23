@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<body style="margin:0; background:#fff; font:13px/18px sans-serif; color:#222">
+  <article style="margin:12px; width:376px">
+    <img src="images/gradient.png" style="float:left; width:90px; height:70px; margin:0 10px 6px 0; border-radius:6px">
+    <div style="float:right; width:100px; padding:8px; margin:0 0 6px 10px; background:#fdebd0; border-left:3px solid #e67e22; font-size:11px; line-height:14px">
+      Pull quote: floats sit beside the flow, and lines shorten around them.
+    </div>
+    <p style="margin:0 0 8px">Text wraps around both floats. Each line box takes the width left between the floats that overlap it, so these lines are narrower until the image ends.</p>
+    <p style="margin:0">Once the floats end, the lines widen back to the full width of the article and continue as normal.</p>
+    <div style="clear:both; margin-top:8px; padding:6px; background:#d6eaf8">Cleared below both floats.</div>
+    <div style="overflow:hidden; background:#d5f5e3; padding:4px">
+      <span style="float:right; background:#27ae60; color:#fff; padding:0 6px">tag</span>
+      A new formatting context contains its floats.
+    </div>
+  </article>
+</body>

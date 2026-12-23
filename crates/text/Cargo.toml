@@ -12,6 +12,7 @@ ttf-parser.workspace = true
 rustybuzz.workspace = true
 fontdb.workspace = true
 tiny-skia.workspace = true
+png.workspace = true
 
 [lints]
 workspace = true

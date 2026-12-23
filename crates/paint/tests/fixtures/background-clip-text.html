@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<style>
+  body { margin: 0; background: #000; font: bold 40px sans-serif; }
+  h1 { margin: 10px; font-size: 40px; background: #eee; background-clip: text;
+       -webkit-text-fill-color: transparent;
+       background-image: linear-gradient(90deg, #d4f4ed, #598da8 50%, #546c8a); }
+  p { margin: 10px; font-size: 28px; }
+  .grad { display: inline-block; color: transparent; background-clip: text;
+          background-image: linear-gradient(red, blue); }
+  .fill { color: lime; -webkit-text-fill-color: orange; }
+</style>
+<h1>Gradient headline</h1>
+<p class="grad">Clipped <span style="color: white">and white</span></p>
+<p class="fill">Fill color wins</p>
