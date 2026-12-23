@@ -13,7 +13,7 @@ use luma_css::Stylesheet;
 use luma_dom::Document;
 use luma_layout::ImageMap;
 use luma_loader::Url;
-use luma_style::Viewport;
+use luma_style::MediaEnvironment;
 
 use crate::start_page::{START_URL, start_page};
 use crate::{error_page, images, scripts, stylesheets};
@@ -34,22 +34,29 @@ pub struct Loaded {
     pub web_fonts: Vec<luma_text::WebFont>,
     /// The document's scripts, fetched but not yet run.
     pub scripts: scripts::PageScripts,
+    /// Whether this is an error page, because the document didn't load.
+    pub failed: bool,
 }
 
-/// Load `url` with its stylesheets and images. Never fails: a document that
-/// can't be loaded becomes an error page. Problems are reported on stderr,
-/// as for the command line; `verbose` adds the resources that loaded.
+/// Load `url` with its stylesheets and images, for a page shown in `env`.
+/// Never fails: a document that can't be loaded becomes an error page.
+/// Problems are reported on stderr, as for the command line; `verbose` adds
+/// the resources that loaded.
 ///
 /// `about:start` is the built-in start page and `about:blank` an empty
 /// document; other `about:` URLs are unsupported, like any unknown scheme.
-pub fn load(url: &Url, verbose: bool) -> Loaded {
-    load_request(&luma_loader::Request::get(url.clone()), verbose)
+pub fn load(url: &Url, env: &MediaEnvironment, verbose: bool) -> Loaded {
+    load_request(&luma_loader::Request::get(url.clone()), env, verbose)
 }
 
 /// [`load`] for any request: a `GET`, or a form's `POST`. An error
 /// response that has an HTML body (a failed sign-in, a "not found" page)
 /// is shown as the site sent it.
-pub fn load_request(request: &luma_loader::Request, verbose: bool) -> Loaded {
+pub fn load_request(
+    request: &luma_loader::Request,
+    env: &MediaEnvironment,
+    verbose: bool,
+) -> Loaded {
     let url = &request.url;
     let built_in = match url.as_str() {
         START_URL => Some(start_page()),
@@ -65,6 +72,7 @@ pub fn load_request(request: &luma_loader::Request, verbose: bool) -> Loaded {
             backgrounds: images::Backgrounds::new(),
             web_fonts: Vec::new(),
             scripts: scripts::PageScripts::default(),
+            failed: false,
         };
     }
     let fetched = luma_loader::fetch(request).and_then(|(resource, status)| {
@@ -78,6 +86,7 @@ pub fn load_request(request: &luma_loader::Request, verbose: bool) -> Loaded {
             Err(luma_loader::LoadError::Http { status })
         }
     });
+    let failed = fetched.is_err();
     let resource = fetched.unwrap_or_else(|e| {
         eprintln!("luma: error: {url}: {e}");
         error_page::error_page(url, &e)
@@ -93,15 +102,16 @@ pub fn load_request(request: &luma_loader::Request, verbose: bool) -> Loaded {
         );
     }
 
-    let resources = load_resources(&doc, &resource.url, verbose);
-    let base = document_base(&doc, &resource.url);
-
+    let resources = load_resources(&doc, &resource.url, env, true);
     // Scripts are only fetched here. They run when the page is made, on
     // the thread that owns it.
-    let (scripts, warnings) = scripts::collect(&doc, &base);
+    let (scripts, warnings) = scripts::collect(&doc, &document_base(&doc, &resource.url));
     if verbose {
-        for warning in warnings {
+        for warning in resources.warnings.iter().chain(&warnings) {
             eprintln!("luma: warning: {warning}");
+        }
+        for loaded in &resources.loaded {
+            eprintln!("luma: loaded {loaded}");
         }
         for script in &scripts.scripts {
             eprintln!("luma: loaded script {}", script.name);
@@ -116,6 +126,7 @@ pub fn load_request(request: &luma_loader::Request, verbose: bool) -> Loaded {
         backgrounds: resources.backgrounds,
         web_fonts: resources.web_fonts,
         scripts,
+        failed,
     }
 }
 
@@ -129,65 +140,82 @@ pub struct Resources {
     pub backgrounds: images::Backgrounds,
     /// Fonts from `@font-face` rules.
     pub web_fonts: Vec<luma_text::WebFont>,
+    /// What didn't load, for people to read.
+    pub warnings: Vec<String>,
+    /// What did.
+    pub loaded: Vec<String>,
 }
 
-/// Load the stylesheets, fonts and images of `doc`, which is at `url`.
-/// This is the I/O of a page besides the document itself; it runs again
-/// when scripts change what the document refers to.
-pub fn load_resources(doc: &Document, url: &Url, verbose: bool) -> Resources {
+/// Load the stylesheets and fonts of `doc`, which is at `url`, and with
+/// `with_images` its images, as it is shown in `env`. This is the I/O of a
+/// page besides the document itself; it runs again when scripts change what
+/// the document refers to.
+pub fn load_resources(
+    doc: &Document,
+    url: &Url,
+    env: &MediaEnvironment,
+    with_images: bool,
+) -> Resources {
     let base = document_base(doc, url);
-    let (linked, warnings) = stylesheets::load_linked_stylesheets(doc, &base);
-    for warning in warnings {
-        if verbose {
-            eprintln!("luma: warning: {warning}");
-        }
-    }
-    if verbose {
-        for sheet in &linked {
-            eprintln!("luma: loaded stylesheet {}", sheet.url);
-        }
-    }
+    let (linked, mut warnings) = stylesheets::load_linked_stylesheets(doc, &base);
+    let mut loaded: Vec<String> = linked
+        .iter()
+        .map(|s| format!("stylesheet {} ({} CSS parse errors)", s.url, s.error_count))
+        .collect();
     let mut sheets: Vec<Stylesheet> = linked.into_iter().map(|s| s.sheet).collect();
-    let (imports, mut warnings) = stylesheets::style_element_imports(doc, &base);
+    let (imports, more) = stylesheets::style_element_imports(doc, &base);
     sheets.extend(imports);
+    warnings.extend(more);
 
-    // Inline SVGs take their parent's colour, which needs styles. Colours
-    // don't depend on the viewport except through media queries, so any
-    // size will do here; the page restyles for its real viewport anyway.
-    let styles = luma_style::style_document(doc, &sheets, Viewport::default());
-    let mut all_sheets = sheets.clone();
+    let shown = page_sheets(doc, sheets.clone(), env.color_scheme);
+    let mut all_sheets = shown.clone();
     all_sheets.extend(images::document_sheets(doc));
     let page_text = doc.text_content(doc.root());
     let web_fonts = stylesheets::load_web_fonts(&all_sheets, &base, &page_text, &mut warnings);
-    for warning in warnings {
-        if verbose {
-            eprintln!("luma: warning: {warning}");
-        }
+    if !web_fonts.is_empty() {
+        loaded.push(format!("{} web fonts", web_fonts.len()));
     }
-    let loaded = images::load_images(
-        doc,
-        &base,
-        &all_sheets,
-        &styles,
-        Default::default(),
-        &luma_style::MediaEnvironment::new(Viewport::default()),
-    );
-    for warning in &loaded.warnings {
-        if verbose {
-            eprintln!("luma: warning: {warning}");
-        }
-    }
-    if verbose {
-        for (url, size) in &loaded.loaded {
-            eprintln!("luma: loaded image {url} ({size})");
-        }
-    }
+    let (images, backgrounds) = if with_images {
+        // Inline SVGs take their parent's colour, and boxes their
+        // backgrounds, from the styles.
+        let styles = luma_style::style_document_in(doc, &shown, env);
+        let image_env = crate::srcset::ImageEnv {
+            viewport_width: env.viewport.width,
+            scale: 1.0,
+        };
+        let found = images::load_images(doc, &base, &all_sheets, &styles, image_env, env);
+        warnings.extend(found.warnings);
+        loaded.extend(
+            found
+                .loaded
+                .iter()
+                .map(|(url, size)| format!("image {url} ({size})")),
+        );
+        (found.images, found.backgrounds)
+    } else {
+        (ImageMap::new(), images::Backgrounds::new())
+    };
     Resources {
         sheets,
-        images: loaded.images,
-        backgrounds: loaded.backgrounds,
+        images,
+        backgrounds,
         web_fonts,
+        warnings,
+        loaded,
     }
+}
+
+/// All the stylesheets `doc` is styled with, besides its own `<style>`
+/// elements: the colour scheme's defaults first, then the linked `sheets`,
+/// then what hides `<noscript>`.
+pub fn page_sheets(
+    doc: &Document,
+    mut sheets: Vec<Stylesheet>,
+    scheme: luma_style::ColorScheme,
+) -> Vec<Stylesheet> {
+    sheets.insert(0, crate::page::scheme_defaults(doc, scheme));
+    sheets.extend(scripts::noscript_sheet());
+    sheets
 }
 
 /// What the address bar shows for `url`: the URL, except that the start
@@ -340,13 +368,16 @@ impl History {
 
 /// The URL relative references in `doc` resolve against: the first
 /// `<base href>`, resolved against the document's own `url`, or `url`
-/// itself (HTML §2.4.1). Only `http(s)` and `file` bases are honoured.
+/// itself (HTML §2.4.1). Only `http(s)` bases, and `file` ones on local
+/// pages, are honoured.
 pub fn document_base(doc: &luma_dom::Document, url: &Url) -> Url {
     doc.descendants(doc.root())
         .filter_map(|id| doc.element(id))
         .find(|e| e.name == "base" && e.has_attr("href"))
         .and_then(|e| luma_loader::resolve(url, e.attr("href")?.trim()))
-        .filter(|b| matches!(b.scheme(), "http" | "https" | "file"))
+        .filter(|b| {
+            matches!(b.scheme(), "http" | "https" | "file") && luma_loader::may_open(url, b)
+        })
         .unwrap_or_else(|| url.clone())
 }
 
@@ -450,7 +481,7 @@ mod tests {
 
     #[test]
     fn built_in_pages() {
-        let start = load(&url("about:start"), false);
+        let start = load(&url("about:start"), &Default::default(), false);
         assert!(
             start
                 .doc
@@ -458,10 +489,10 @@ mod tests {
                 .contains("address bar")
         );
         assert_eq!(display_address(&start.url), "");
-        let blank = load(&url("about:blank"), false);
+        let blank = load(&url("about:blank"), &Default::default(), false);
         assert_eq!(blank.doc.text_content(blank.doc.root()).trim(), "");
         assert_eq!(display_address(&blank.url), "about:blank");
-        let other = load(&url("about:nothing"), false);
+        let other = load(&url("about:nothing"), &Default::default(), false);
         assert!(
             other
                 .doc
@@ -473,7 +504,7 @@ mod tests {
     #[test]
     fn loading_a_missing_file_gives_an_error_page() {
         let missing = luma_loader::url_from_cli_arg("/nonexistent/luma/page.html");
-        let loaded = load(&missing, false);
+        let loaded = load(&missing, &Default::default(), false);
         assert_eq!(loaded.url, missing);
         assert!(
             loaded
@@ -486,10 +517,18 @@ mod tests {
     #[test]
     fn loading_an_example_brings_its_resources() {
         let path = format!("{}/examples/images.html", env!("CARGO_MANIFEST_DIR"));
-        let loaded = load(&luma_loader::url_from_cli_arg(&path), false);
+        let loaded = load(
+            &luma_loader::url_from_cli_arg(&path),
+            &Default::default(),
+            false,
+        );
         assert!(!loaded.images.is_empty());
         let hello = format!("{}/examples/hello.html", env!("CARGO_MANIFEST_DIR"));
-        let loaded = load(&luma_loader::url_from_cli_arg(&hello), false);
+        let loaded = load(
+            &luma_loader::url_from_cli_arg(&hello),
+            &Default::default(),
+            false,
+        );
         assert_eq!(loaded.sheets.len(), 1, "hello.css");
     }
 }

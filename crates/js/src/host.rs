@@ -256,6 +256,17 @@ impl DomHost {
         ids
     }
 
+    /// Start `fetch`, or let it wait its turn past the limit, as in
+    /// browsers. Returns its id.
+    fn enqueue(&mut self, fetch: Fetch) -> Value {
+        let id = self.next_fetch;
+        self.next_fetch += 1;
+        self.queued.push_back((id, fetch));
+        self.pending_fetches += 1;
+        self.start_queued();
+        Value::Number(f64::from(id))
+    }
+
     fn page_url(&self) -> Result<Url, String> {
         Url::parse(&self.url).map_err(|e| format!("{}: {e}", self.url))
     }
@@ -286,7 +297,6 @@ impl DomHost {
             mode: match args.get(4) {
                 Some(Value::String(m)) if m == "no-cors" => Mode::NoCors,
                 Some(Value::String(m)) if m == "same-origin" => Mode::SameOrigin,
-                Some(Value::String(m)) if m == "script" => Mode::Script,
                 _ => Mode::Cors,
             },
             credentials: match args.get(5) {
@@ -1458,13 +1468,22 @@ impl Host for DomHost {
             // ----- network ------------------------------------------------
             "fetch" => {
                 let fetch = self.fetch_from(args)?;
-                let id = self.next_fetch;
-                self.next_fetch += 1;
-                // Past the limit, requests wait their turn, as in browsers.
-                self.queued.push_back((id, fetch));
-                self.pending_fetches += 1;
-                self.start_queued();
-                Value::Number(f64::from(id))
+                self.enqueue(fetch)
+            }
+            // Its own operation, so that nothing a page passes to `fetch`
+            // can ask for what only running a script may have.
+            "fetch_script" => {
+                let page = self.page_url()?;
+                let fetch = Fetch {
+                    method: "GET".to_owned(),
+                    url: page.join(string(args, 0)?).map_err(|e| e.to_string())?,
+                    headers: Vec::new(),
+                    body: None,
+                    mode: Mode::Script,
+                    credentials: Credentials::SameOrigin,
+                    page,
+                };
+                self.enqueue(fetch)
             }
             "fetch_sync" => response_value(self.fetch_from(args)?.run()),
             "fetch_result" => {

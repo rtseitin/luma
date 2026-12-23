@@ -147,6 +147,7 @@ pub(crate) fn fetch_http(request: &Request) -> Result<(Resource, u16), LoadError
     let mut url = request.url.clone();
     let mut body = request.body.clone();
     let mut referrer = request.referrer.clone();
+    let mut origin = referrer.as_ref().map_or("null".to_owned(), origin_of);
     for _ in 0..=MAX_REDIRECTS {
         let mut builder = ureq::http::Request::builder()
             .method(if body.is_some() { "POST" } else { "GET" })
@@ -156,7 +157,7 @@ pub(crate) fn fetch_http(request: &Request) -> Result<(Resource, u16), LoadError
         if let Some((content_type, _)) = &body {
             builder = builder
                 .header("Content-Type", content_type.as_str())
-                .header("Origin", origin_of(&url).as_str());
+                .header("Origin", origin.as_str());
         }
         if let Some(cookie) = crate::cookies::header_for(&url) {
             builder = builder.header("Cookie", cookie.as_str());
@@ -176,6 +177,11 @@ pub(crate) fn fetch_http(request: &Request) -> Result<(Resource, u16), LoadError
             // 307 and 308 repeat the request; the others become a GET.
             if !matches!(status, 307 | 308) {
                 body = None;
+            }
+            // Once another site has redirected it, no one site made the
+            // request (Fetch §4.4).
+            if next.origin() != url.origin() && origin != origin_of(&url) {
+                origin = "null".to_owned();
             }
             referrer = Some(url);
             url = next;
@@ -206,6 +212,17 @@ pub(crate) fn fetch_http(request: &Request) -> Result<(Resource, u16), LoadError
     )))
 }
 
+/// Whether cookies go with a script's request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Credentials {
+    /// Never.
+    Omit,
+    /// Only to the page's own origin.
+    SameOrigin,
+    /// To every origin.
+    Include,
+}
+
 /// A request made by a page's script (`fetch`, `XMLHttpRequest`, a module
 /// import).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -222,7 +239,11 @@ pub struct ScriptRequest {
     /// scripts may not set.
     pub browser_headers: Vec<(String, String)>,
     /// Whether to send and store cookies.
-    pub credentials: bool,
+    pub credentials: Credentials,
+    /// Whether any page may send this to any site unasked (a "simple"
+    /// request). One that isn't is not redirected to another origin, which
+    /// hasn't agreed to it.
+    pub simple: bool,
     /// The page making the request, for `Referer` and `Origin`.
     pub page: Url,
 }
@@ -277,13 +298,18 @@ fn is_forbidden_header(name: &str) -> bool {
 
 /// Send a script's request, following redirects. Any status is a
 /// response; only a failed exchange is an error. Cookies are sent and
-/// stored only with `credentials`.
+/// stored only as `credentials` says, for each redirect anew.
 pub(crate) fn script_request(request: &ScriptRequest) -> Result<ScriptResponse, LoadError> {
     let mut url = request.url.clone();
     let mut method = request.method.to_ascii_uppercase();
     let mut body = request.body.clone();
     let origin = origin_of(&request.page);
     for _ in 0..=MAX_REDIRECTS {
+        let credentials = match request.credentials {
+            Credentials::Omit => false,
+            Credentials::SameOrigin => request.page.origin() == url.origin(),
+            Credentials::Include => true,
+        };
         let mut builder = ureq::http::Request::builder()
             .method(method.as_str())
             .uri(url.as_str())
@@ -307,9 +333,7 @@ pub(crate) fn script_request(request: &ScriptRequest) -> Result<ScriptResponse, 
         {
             builder = builder.header("Origin", origin.as_str());
         }
-        if request.credentials
-            && let Some(cookie) = crate::cookies::header_for(&url)
-        {
+        if credentials && let Some(cookie) = crate::cookies::header_for(&url) {
             builder = builder.header("Cookie", cookie.as_str());
         }
         if let Some(referer) = referer_header(&request.page, &url) {
@@ -317,13 +341,19 @@ pub(crate) fn script_request(request: &ScriptRequest) -> Result<ScriptResponse, 
         }
         let bytes = body.clone().unwrap_or_default();
         let response = exchange(builder, bytes, &url)?;
-        if request.credentials {
+        if credentials {
             crate::cookies::store(&url, &response.set_cookies());
         }
         let status = response.status;
         if let Some(next) = response.redirect(&url) {
             if !matches!(next.scheme(), "http" | "https") {
                 return Err(LoadError::UnsupportedScheme(next.scheme().to_owned()));
+            }
+            if !request.simple && next.origin() != url.origin() {
+                return Err(LoadError::Network(
+                    "redirected to another origin, which this request needs permission for"
+                        .to_owned(),
+                ));
             }
             if !matches!(status, 307 | 308) && method != "HEAD" {
                 method = "GET".to_owned();

@@ -47,7 +47,7 @@ pub fn error_page(url: &Url, error: &LoadError) -> Resource {
 }
 
 /// Escape text for use in HTML content or a quoted attribute.
-fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {

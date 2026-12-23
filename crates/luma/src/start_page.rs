@@ -5,6 +5,8 @@ use std::path::Path;
 
 use luma_loader::Url;
 
+use crate::error_page::escape;
+
 /// The start page's address. The address bar shows it as empty.
 pub const START_URL: &str = "about:start";
 
@@ -76,14 +78,6 @@ pub fn start_page() -> String {
             "Ctrl"
         },
     )
-}
-
-/// Escape text for inclusion in HTML.
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 #[cfg(test)]

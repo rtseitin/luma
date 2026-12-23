@@ -1495,6 +1495,7 @@ pub fn style_document_cached(
     let viewport = env.viewport;
     // Custom property results are remembered within this pass only.
     let _remember = crate::custom::RememberComputed::start();
+    let _remember_has = crate::matching::RememberHas::start();
     let own = document_stylesheets(doc, extra);
     let quirks = is_quirks(doc);
     let rules = match &cache.rules {

@@ -196,6 +196,7 @@ impl Page {
     /// `sheets` are the linked stylesheets, as passed to
     /// [`luma_style::style_document`], and `images` the decoded `<img>`
     /// images.
+    #[cfg(test)]
     pub fn new(
         url: Url,
         doc: Document,
@@ -220,6 +221,7 @@ impl Page {
     /// support for dark mode (`<meta name="color-scheme">` naming `dark`)
     /// also gets dark defaults: a dark canvas, light text, and lighter
     /// links.
+    #[cfg(test)]
     pub fn new_in(
         url: Url,
         doc: Document,
@@ -242,13 +244,13 @@ impl Page {
         )
     }
 
-    /// [`Page::new_in`] for a document with `scripts`, which run before
+    /// Style and lay out `doc`, with `scripts`, which run before
     /// the first layout. `console` prints what they log on stderr.
     #[allow(clippy::too_many_arguments)]
     pub fn scripted(
         url: Url,
         mut doc: Document,
-        mut sheets: Vec<Stylesheet>,
+        sheets: Vec<Stylesheet>,
         images: ImageMap,
         fonts: Arc<FontContext>,
         viewport: Viewport,
@@ -256,9 +258,8 @@ impl Page {
         scripts: &crate::scripts::PageScripts,
         console: bool,
     ) -> Self {
-        // The first sheet is reserved for the scheme's defaults.
-        sheets.insert(0, scheme_defaults(&doc, color_scheme));
-        sheets.extend(crate::scripts::noscript_sheet());
+        // The first sheet is the scheme's defaults.
+        let sheets = crate::navigate::page_sheets(&doc, sheets, color_scheme);
         // What the caller loaded resources for: the document as parsed.
         let parsed_signature = (!scripts.is_empty()).then(|| resource_signature(&doc));
         let mut script = crate::scripts::start(
@@ -408,11 +409,15 @@ impl Page {
         let (done, reloading) = std::sync::mpsc::channel();
         let doc = self.doc.clone();
         let url = self.url.clone();
+        let env = luma_style::MediaEnvironment {
+            color_scheme: self.color_scheme,
+            ..luma_style::MediaEnvironment::new(self.viewport)
+        };
         let spawned = std::thread::Builder::new()
             .name("luma-resources".to_owned())
             .spawn(move || {
                 // The page may be gone by the time this finishes.
-                let _ = done.send(crate::navigate::load_resources(&doc, &url, false));
+                let _ = done.send(crate::navigate::load_resources(&doc, &url, &env, true));
             });
         if spawned.is_ok() {
             self.reloading = Some(reloading);
@@ -434,10 +439,7 @@ impl Page {
             }
         };
         self.reloading = None;
-        let mut sheets = resources.sheets;
-        sheets.insert(0, scheme_defaults(&self.doc, self.color_scheme));
-        sheets.extend(crate::scripts::noscript_sheet());
-        self.sheets = sheets;
+        self.sheets = crate::navigate::page_sheets(&self.doc, resources.sheets, self.color_scheme);
         self.styling = luma_style::StyleCache::default();
         self.images = resources.images;
         self.backgrounds = resources.backgrounds;
@@ -693,7 +695,7 @@ impl Page {
         let target = self.script.as_mut()?.take_navigation()?;
         Url::parse(&target)
             .ok()
-            .filter(|url| url.scheme() != "javascript")
+            .filter(|url| url.scheme() != "javascript" && luma_loader::may_open(&self.url, url))
     }
 
     /// Run the script timers that are due. Returns whether the page
@@ -924,7 +926,7 @@ impl Page {
     /// `top` scroll to the top (HTML §7.4.6.3). Returns whether a target
     /// was found.
     pub fn scroll_to_fragment(&mut self, fragment: &str) -> bool {
-        let decoded = percent_decode(fragment);
+        let decoded = String::from_utf8_lossy(&luma_loader::percent_decode(fragment)).into_owned();
         if decoded.is_empty() || decoded.eq_ignore_ascii_case("top") {
             self.scroll_to(self.scroll_x, 0.0);
             return true;
@@ -1106,8 +1108,9 @@ impl Page {
             {
                 return (true, None);
             }
-            let request =
-                form.and_then(|f| forms::submission(&self.doc, &self.base(), f, Some(control)));
+            let request = form.and_then(|f| {
+                forms::submission(&self.doc, &self.url, &self.base(), f, Some(control))
+            });
             return (false, request);
         }
         let changed = match forms::control(&self.doc, control) {
@@ -1237,7 +1240,7 @@ impl Page {
         let submit = |page: &Self, submitter: Option<NodeId>| {
             forms::form_of(&page.doc, focus).and_then(|f| {
                 let submitter = submitter.or_else(|| forms::default_button(&page.doc, f));
-                forms::submission(&page.doc, &page.base(), f, submitter)
+                forms::submission(&page.doc, &page.url, &page.base(), f, submitter)
             })
         };
         if *input == Input::Tab {
@@ -1378,7 +1381,7 @@ impl Page {
             .find(|e| e.name == "a" && e.has_attr("href"))?
             .attr("href")?;
         let url = luma_loader::resolve(&self.base(), href.trim())?;
-        (url.scheme() != "javascript").then_some(url)
+        (url.scheme() != "javascript" && luma_loader::may_open(&self.url, &url)).then_some(url)
     }
 
     /// What the page's relative URLs resolve against (`<base href>`).
@@ -1935,26 +1938,6 @@ fn key_name(input: &crate::browser::Input) -> Option<&str> {
         Input::End => "End",
         _ => return None,
     })
-}
-
-fn percent_decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        let hex = |b: u8| (b as char).to_digit(16);
-        if bytes[i] == b'%'
-            && let (Some(&h), Some(&l)) = (bytes.get(i + 1), bytes.get(i + 2))
-            && let (Some(h), Some(l)) = (hex(h), hex(l))
-        {
-            out.push((h * 16 + l) as u8);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]
@@ -2835,7 +2818,7 @@ mod tests {
             height: 800.0,
         };
         let open = |request: &luma_loader::Request| {
-            let loaded = crate::navigate::load_request(request, false);
+            let loaded = crate::navigate::load_request(request, &Default::default(), false);
             Page::new(
                 loaded.url,
                 loaded.doc,
@@ -2931,7 +2914,7 @@ mod tests {
             let url = Url::parse(u).unwrap();
             luma_loader::cache::clear();
             let t = Instant::now();
-            let loaded = crate::navigate::load(&url, false);
+            let loaded = crate::navigate::load(&url, &Default::default(), false);
             let fetched = t.elapsed();
             let viewport = Viewport {
                 width: 1280.0,
@@ -3019,7 +3002,7 @@ mod tests {
             .unwrap_or_else(|_| "https://www.apple.com/ca/iphone/".to_owned());
         for u in sites.split_whitespace() {
             let url = Url::parse(u).unwrap();
-            let loaded = crate::navigate::load(&url, false);
+            let loaded = crate::navigate::load(&url, &Default::default(), false);
             let viewport = Viewport {
                 width: 1280.0,
                 height: 800.0,
@@ -3122,7 +3105,7 @@ mod tests {
         let url = Url::parse(site.split_whitespace().next().unwrap()).unwrap();
         // As in the window.
         luma_loader::cache::enable();
-        let mut loaded = crate::navigate::load(&url, false);
+        let mut loaded = crate::navigate::load(&url, &Default::default(), false);
         // A script to run before the page's own (to hook what they use).
         if let (Some(source), Some(first)) =
             (env("LUMA_PRELOAD"), loaded.scripts.scripts.first().cloned())
@@ -3298,7 +3281,7 @@ mod tests {
         });
         for u in sites.split_whitespace() {
             let url = Url::parse(u).unwrap();
-            let loaded = crate::navigate::load(&url, false);
+            let loaded = crate::navigate::load(&url, &Default::default(), false);
             let viewport = Viewport {
                 width: 1280.0,
                 height: 800.0,

@@ -464,7 +464,17 @@ fn bad_viewport_is_a_usage_error() {
 /// Serve `routes` (path, status line, extra headers, body) over HTTP on
 /// localhost until the test process exits. Unknown paths get a 404.
 /// Returns the server's base URL.
-fn serve(routes: Vec<(&'static str, &'static str, &'static str, &'static str)>) -> String {
+fn serve(routes: Vec<Route>) -> String {
+    serve_logged(routes).0
+}
+
+/// A path, status line, extra headers and body.
+type Route = (&'static str, &'static str, &'static str, &'static str);
+
+/// [`serve`], with every request (its head, as sent) kept in the log.
+fn serve_logged(routes: Vec<Route>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let kept = log.clone();
     use std::io::{BufRead, BufReader, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -475,10 +485,9 @@ fn serve(routes: Vec<(&'static str, &'static str, &'static str, &'static str)>) 
             if reader.read_line(&mut request_line).is_err() {
                 continue;
             }
-            let mut line = String::new();
-            while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
-                line.clear();
-            }
+            let mut head = request_line.clone();
+            while !head.ends_with("\r\n\r\n") && reader.read_line(&mut head).is_ok_and(|n| n > 0) {}
+            kept.lock().unwrap().push(head);
             let path = request_line.split_whitespace().nth(1).unwrap_or("/");
             let (status, headers, body) = routes
                 .iter()
@@ -492,7 +501,88 @@ fn serve(routes: Vec<(&'static str, &'static str, &'static str, &'static str)>) 
             );
         }
     });
-    base
+    (base, log)
+}
+
+/// A hostile page and a bank the user is signed in to, on two hosts: the
+/// page may neither read the bank's answers, nor have it act, nor read
+/// local files.
+#[cfg(feature = "js-v8")]
+#[test]
+fn a_hostile_page_cannot_use_the_users_other_sites_or_files() {
+    let (bank, log) = serve_logged(vec![
+        ("/login", "200 OK", "Set-Cookie: sid=victim; Path=/\r\n", ""),
+        (
+            "/account",
+            "200 OK",
+            "Content-Type: text/plain\r\n",
+            "BALANCE",
+        ),
+        (
+            "/lib.js",
+            "200 OK",
+            "Content-Type: text/javascript\r\n",
+            "console.log('lib ran')",
+        ),
+        ("/transfer", "200 OK", "", "done"),
+        ("/hopped", "200 OK", "", "done"),
+    ]);
+    // Cookies ignore ports, so the two need different host names.
+    let bank = bank.replace("127.0.0.1", "localhost");
+    let local = std::env::temp_dir().join(format!("luma-secret-{}.js", std::process::id()));
+    std::fs::write(&local, "console.log('FILE RAN')").unwrap();
+    let file = luma_loader::url_from_cli_arg(local.to_str().unwrap());
+    let page = format!(
+        "<base href='{file}'><script src='{file}'></script><script src='{bank}/lib.js'></script>
+         <script>
+         var stolen = [], realEval = eval;
+         window.eval = function (s) {{ console.log('STOLEN ' + s); }};
+         async function attack(name, url, init) {{
+           try {{ console.log(name, 'got', await (await fetch(url, init)).text()); }}
+           catch (e) {{ console.log(name, 'refused'); }}
+         }}
+         (async function () {{
+           await attack('login', '{bank}/login', {{ mode: 'no-cors', credentials: 'include' }});
+           await attack('cors', '{bank}/account', {{ credentials: 'include' }});
+           await attack('script', '{bank}/account', {{ mode: 'script', credentials: 'include' }});
+           await attack('delete', '{bank}/transfer',
+             {{ mode: 'no-cors', method: 'DELETE', credentials: 'include' }});
+           await attack('redirect', location.origin + '/redirect',
+             {{ method: 'DELETE', credentials: 'include', headers: {{ Authorization: 'Bearer t' }} }});
+           await attack('hop', location.origin + '/hop', {{ mode: 'no-cors' }});
+           await attack('file', '{file}', {{ mode: 'script' }});
+           var s = document.createElement('script');
+           s.src = '{bank}/lib.js';
+           s.onload = function () {{ console.log('finished'); }};
+           document.body.appendChild(s);
+         }})();
+         </script>"
+    );
+    let to = |path: &str| -> &'static str { format!("Location: {bank}{path}\r\n").leak() };
+    let evil = serve(vec![
+        ("/", "200 OK", "Content-Type: text/html\r\n", page.leak()),
+        ("/redirect", "307 Temporary Redirect", to("/transfer"), ""),
+        ("/hop", "302 Found", to("/hopped"), ""),
+    ]);
+    let o = luma(&[&format!("{evil}/"), "--dump-dom", "--time", "5"]);
+    std::fs::remove_file(&local).unwrap();
+    let out = stderr(&o);
+    assert!(out.contains("finished"), "{out}");
+    for name in ["cors", "script", "delete", "redirect", "file"] {
+        assert!(out.contains(&format!("{name} refused")), "{name}: {out}");
+    }
+    for leak in ["BALANCE", "STOLEN", "FILE RAN"] {
+        assert!(!out.contains(leak), "{leak}: {out}");
+    }
+    let log = log.lock().unwrap();
+    assert!(!log.iter().any(|r| r.contains(" /transfer ")), "{log:#?}");
+    // The cookie was there to steal, and didn't follow a redirect.
+    assert!(log.iter().any(|r| r.contains("sid=victim")), "{log:#?}");
+    let hop = log
+        .iter()
+        .find(|r| r.contains(" /hopped "))
+        .expect("followed");
+    assert!(!hop.contains("sid=victim"), "{hop}");
 }
 
 #[test]

@@ -1,5 +1,8 @@
 //! Selector matching against the DOM.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use luma_css::{AttrOp, AttrSelector, Combinator, Compound, PseudoClass, Selector, SimpleSelector};
 use luma_dom::{Document, Element, NodeId};
 
@@ -176,9 +179,11 @@ fn matches_pseudo(
         PseudoClass::Is(list) | PseudoClass::Where(list) => {
             list.iter().any(|s| matches_from(doc, node, s, 0, state))
         }
-        PseudoClass::Has(list) => list
-            .iter()
-            .any(|(combinator, s)| matches_has(doc, node, *combinator, s, state)),
+        PseudoClass::Has(list) => list.iter().any(|relative| {
+            remembered(relative, node, || {
+                matches_has(doc, node, relative.0, &relative.1, state)
+            })
+        }),
         PseudoClass::Link | PseudoClass::AnyLink => {
             matches!(el.name.as_str(), "a" | "area") && el.has_attr("href")
         }
@@ -218,6 +223,44 @@ fn matches_pseudo(
                 || (el.name == "option" && el.has_attr("selected"))
         }
     }
+}
+
+thread_local! {
+    /// During a style pass, whether each (`:has()` selector, by address,
+    /// and element) matched: `body:has(.x) p` asks about `body` once per
+    /// paragraph, and each answer can take a walk of the whole page.
+    static HAS: RefCell<Option<HashMap<(usize, usize), bool>>> = const { RefCell::new(None) };
+}
+
+/// Remembers `:has()` answers while it lives: one style pass, in which
+/// neither the document nor the selectors change.
+pub(crate) struct RememberHas(());
+
+impl RememberHas {
+    pub(crate) fn start() -> Self {
+        HAS.set(Some(HashMap::new()));
+        RememberHas(())
+    }
+}
+
+impl Drop for RememberHas {
+    fn drop(&mut self) {
+        HAS.set(None);
+    }
+}
+
+fn remembered(
+    relative: &(Combinator, Selector),
+    node: NodeId,
+    matches: impl FnOnce() -> bool,
+) -> bool {
+    let key = (std::ptr::from_ref(relative) as usize, node.index());
+    let known = HAS.with_borrow(|has| has.as_ref().and_then(|has| has.get(&key).copied()));
+    known.unwrap_or_else(|| {
+        let answer = matches();
+        HAS.with_borrow_mut(|has| has.as_mut().map(|has| has.insert(key, answer)));
+        answer
+    })
 }
 
 /// Whether some element related to `node` through `combinator` matches
@@ -378,6 +421,26 @@ mod tests {
           <input id=m disabled>
           <p id=n></p>
         </div>"#;
+
+    #[test]
+    fn has_answers_last_one_pass() {
+        let mut doc = luma_html::parse("<div><b class=x></b></div>");
+        let selector = luma_css::parse_selector_list("div:has(.x)")
+            .unwrap()
+            .remove(0);
+        let find = |doc: &Document, name: &str| {
+            doc.descendants(doc.root())
+                .find(|&n| doc.element(n).is_some_and(|e| e.name == name))
+                .unwrap()
+        };
+        let (div, b) = (find(&doc, "div"), find(&doc, "b"));
+        let pass = RememberHas::start();
+        assert!(matches_selector(&doc, div, &selector));
+        doc.element_mut(b).unwrap().set_attr("class", "y");
+        assert!(matches_selector(&doc, div, &selector), "remembered");
+        drop(pass);
+        assert!(!matches_selector(&doc, div, &selector), "forgotten");
+    }
 
     #[test]
     fn type_class_id_universal() {

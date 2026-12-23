@@ -641,6 +641,20 @@ mod tests {
         feature = "luma-engine",
         ignore = "Luma's own engine is not implemented yet"
     )]
+    fn a_page_out_of_memory_stops_and_the_next_one_runs() {
+        let mut p = page("<p>x");
+        let out = p.log("var a = []; while (true) a.push(new Array(1e5).fill(1.1));");
+        assert!(out.contains("ran out of memory"), "{out}");
+        assert_eq!(p.log("console.log('again')"), "");
+        drop(p);
+        assert_eq!(page("<p>x").log("console.log('next')"), "next");
+    }
+
+    #[test]
+    #[cfg_attr(
+        feature = "luma-engine",
+        ignore = "Luma's own engine is not implemented yet"
+    )]
     fn scripts_read_the_document() {
         let mut p = page("<title> A  page </title><div id=a class='x y'><p>one<p>two</div>");
         assert_eq!(

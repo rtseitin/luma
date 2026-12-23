@@ -281,10 +281,26 @@ struct Parser<'i, 'e> {
     parent: Option<&'i [Selector]>,
     /// How many style rules deep this is.
     depth: usize,
+    /// How many blocks and functions the value being consumed is inside.
+    open: usize,
 }
+
+/// What blocks and functions nested deeper than this hold is dropped, so
+/// that no stylesheet can overflow the stack.
+const MAX_OPEN: usize = 128;
 
 /// Style rules nested deeper than this are dropped.
 const MAX_NESTING: usize = 16;
+
+/// Whether `item` is a token that opens a block or function.
+fn opens(item: &ComponentValue) -> bool {
+    matches!(
+        item,
+        ComponentValue::Token(
+            Token::OpenCurly | Token::OpenSquare | Token::OpenParen | Token::Function(_)
+        )
+    )
+}
 
 impl<'i, 'e> Parser<'i, 'e> {
     fn new(items: &'i [ComponentValue], errors: &'e mut Vec<CssError>) -> Self {
@@ -294,6 +310,7 @@ impl<'i, 'e> Parser<'i, 'e> {
             errors,
             parent: None,
             depth: 0,
+            open: 0,
         }
     }
 
@@ -321,7 +338,11 @@ impl<'i, 'e> Parser<'i, 'e> {
     /// §5.4.7. Groups blocks and functions; everything else passes through.
     fn consume_component_value(&mut self) -> Option<ComponentValue> {
         let item = self.next()?;
-        Some(match item {
+        if self.open >= MAX_OPEN && opens(item) {
+            return Some(self.skip_nested());
+        }
+        self.open += 1;
+        let value = match item {
             ComponentValue::Token(Token::OpenCurly) => self.consume_simple_block(BlockKind::Curly),
             ComponentValue::Token(Token::OpenSquare) => {
                 self.consume_simple_block(BlockKind::Square)
@@ -329,7 +350,31 @@ impl<'i, 'e> Parser<'i, 'e> {
             ComponentValue::Token(Token::OpenParen) => self.consume_simple_block(BlockKind::Paren),
             ComponentValue::Token(Token::Function(name)) => self.consume_function(name.clone()),
             other => other.clone(),
-        })
+        };
+        self.open -= 1;
+        Some(value)
+    }
+
+    /// Skip to where the block or function just opened ends, leaving an
+    /// empty block for it.
+    fn skip_nested(&mut self) -> ComponentValue {
+        self.error("nested too deeply");
+        let mut open = 1;
+        while open > 0
+            && let Some(item) = self.next()
+        {
+            match item {
+                ComponentValue::Token(
+                    Token::CloseCurly | Token::CloseSquare | Token::CloseParen,
+                ) => open -= 1,
+                item if opens(item) => open += 1,
+                _ => {}
+            }
+        }
+        ComponentValue::Block {
+            kind: BlockKind::Paren,
+            content: Vec::new(),
+        }
     }
 
     /// §5.4.8. Called after the opening token has been consumed.
@@ -650,6 +695,7 @@ impl<'i, 'e> Parser<'i, 'e> {
                         errors: self.errors,
                         parent: Some(selectors),
                         depth: self.depth,
+                        open: 0,
                     };
                     let rule = inner.consume_at_rule();
                     self.pos = inner.pos;
@@ -1044,6 +1090,20 @@ mod tests {
 
     fn decl_names(r: &StyleRule) -> Vec<&str> {
         r.declarations.iter().map(|d| d.name.as_str()).collect()
+    }
+
+    #[test]
+    fn deep_nesting_neither_overflows_nor_hides_what_follows() {
+        for (open, close) in [(":not(", ")"), ("a{", "}"), ("[", "]")] {
+            let n = 50_000;
+            let css = format!(
+                "{}{}{{}} b {{ color: red }}",
+                open.repeat(n),
+                close.repeat(n)
+            );
+            let sheet = crate::parse_stylesheet(&css);
+            assert!(!sheet.rules.is_empty(), "{open}");
+        }
     }
 
     #[test]

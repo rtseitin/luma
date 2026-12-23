@@ -280,6 +280,7 @@ impl App {
         if let Some(request) = outcome.load {
             let proxy = self.proxy.clone();
             let verbose = self.verbose;
+            let env = self.browser.environment();
             let spawned = std::thread::Builder::new()
                 .name("luma-load".to_owned())
                 .spawn(move || {
@@ -289,6 +290,7 @@ impl App {
                             body: request.body,
                             referrer: request.referrer,
                         },
+                        &env,
                         verbose,
                     );
                     // Fails only if the window has closed; nothing to do.

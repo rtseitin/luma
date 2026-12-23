@@ -348,7 +348,8 @@ fn namespace_when_run<'s, H: Host>(
 pub(super) const IMPORT_GLUE: &str = r"(function (global, define, run) {
   delete global.__luma_define;
   delete global.__luma_run;
-  var loading = {};
+  var loading = {}, loadScript;
+  global.__luma_loader = function (loader) { loadScript = loader; };
   function load(url, done) {
     if (loading[url]) {
       loading[url].push(done);
@@ -360,7 +361,7 @@ pub(super) const IMPORT_GLUE: &str = r"(function (global, define, run) {
       delete loading[url];
       for (var i = 0; i < waiting.length; i++) waiting[i](error);
     }
-    global.__luma.loadScript(url, function (text) {
+    loadScript(url, function (text) {
       var imports = [];
       if (text === null) {
         return finish(new TypeError('Failed to fetch dynamically imported module: ' + url));

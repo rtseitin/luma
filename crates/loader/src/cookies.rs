@@ -227,7 +227,8 @@ fn http_date(s: &str) -> Option<SystemTime> {
     }
     let (day, month, year) = (day?, month?, year?);
     let (h, min, sec) = time.unwrap_or((0, 0, 0));
-    if !(1601..=9999).contains(&year) {
+    if !(1601..=9999).contains(&year) || !(1..=31).contains(&day) || h > 23 || min > 59 || sec > 60
+    {
         return None;
     }
     if year < 1970 {
@@ -256,6 +257,19 @@ mod tests {
     use super::*;
 
     // One test: the jar is shared by the process.
+    #[test]
+    fn impossible_dates_are_not_dates() {
+        assert!(http_date("Sun, 01 Mar 2026 00:00:00 GMT").is_some());
+        for bad in [
+            "Sun, 00 Mar 2026 00:00:00 GMT",
+            "Sun, 32 Mar 2026 00:00:00 GMT",
+            "Sun, 01 Mar 2026 24:00:00 GMT",
+            "Sun, 01 Mar 2026 5000000000000000:00:00 GMT",
+        ] {
+            assert!(http_date(bad).is_none(), "{bad}");
+        }
+    }
+
     #[test]
     fn cookies_are_stored_matched_and_expired() {
         clear();

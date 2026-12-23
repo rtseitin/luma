@@ -11,6 +11,7 @@
 //! [`UrlField`] is the editing model of the address field and knows nothing
 //! about rendering.
 
+use crate::error_page::escape;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -754,13 +755,6 @@ fn fill(canvas: &mut Canvas, x: i64, y: i64, w: i64, h: i64, rgb: [u8; 3]) {
             canvas.pixels[i..i + 4].copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
         }
     }
-}
-
-/// Escape text for inclusion in HTML.
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
 }
 
 #[cfg(test)]

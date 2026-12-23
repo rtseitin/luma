@@ -13,6 +13,8 @@
   'use strict';
 
   try { delete global.__luma_host; } catch (e) { /* stays, harmlessly */ }
+  // Pages can replace `eval`, and would be handed other sites' scripts.
+  var evaluate = global.eval;
 
   function def(target, name, get, set) {
     Object.defineProperty(target, name, {
@@ -2564,7 +2566,8 @@
 
   // ----- fetch -------------------------------------------------------------
 
-  var waiting = {};
+  // No prototype: a page could hook `Object.prototype` to get at results.
+  var waiting = Object.create(null);
 
   // Start a request; `done` gets `[status, url, headers, text, bytes]`, or
   // a string if it failed.
@@ -2572,6 +2575,11 @@
     var id = host('fetch', method, url, headers, body, mode, credentials);
     waiting[id] = done;
     return id;
+  }
+  // Fetch a script to run. Its text must never reach the page, which may
+  // not be allowed to read it.
+  function requestScript(url, done) {
+    waiting[host('fetch_script', url)] = done;
   }
   function finished(id) {
     var done = waiting[id];
@@ -2909,6 +2917,9 @@
     this.method = String(init.method || (from ? from.method : 'GET')).toUpperCase();
     this.headers = new Headers(init.headers || (from ? from.headers : undefined));
     this.mode = init.mode || (from ? from.mode : 'cors');
+    if (this.mode !== 'cors' && this.mode !== 'no-cors' && this.mode !== 'same-origin') {
+      throw new TypeError("Invalid request mode '" + this.mode + "'");
+    }
     this.credentials = init.credentials || (from ? from.credentials : 'same-origin');
     this.cache = init.cache || 'default';
     this.redirect = init.redirect || 'follow';
@@ -3109,7 +3120,7 @@
     var previous = currentScript;
     currentScript = element;
     try {
-      (0, eval)(source + '\n//# sourceURL=' + String(name).replace(/\s/g, '%20'));
+      evaluate(source + '\n//# sourceURL=' + String(name).replace(/\s/g, '%20'));
     } catch (e) {
       reportError(e);
     }
@@ -3133,7 +3144,7 @@
     if (isModule) {
       // Dynamic import loads, links and runs the module graph.
       try {
-        (0, eval)('import(' + JSON.stringify(url) + ')').then(
+        evaluate('import(' + JSON.stringify(url) + ')').then(
           function () { fire(element, 'load'); },
           function (e) {
             reportError(e);
@@ -3145,7 +3156,7 @@
       return;
     }
     try {
-      request('GET', url, [], null, 'script', 'same-origin', function (result) {
+      requestScript(url, function (result) {
         if (typeof result === 'string' || !result || result[0] < 200 || result[0] >= 300) {
           host('log', 'warn', 'script not loaded: ' +
             (typeof result === 'string' ? result : url + ': HTTP ' + (result && result[0])));
@@ -3983,6 +3994,25 @@
   tag(global.screen, 'Screen');
   tag(global.performance, 'Performance');
   tag(document, 'HTMLDocument');
+  // The engine's module loader takes this as it starts, and pages never see
+  // it: `done(text, url)` gets a script's source, or `null`.
+  if (global.__luma_loader) {
+    global.__luma_loader(function (url, done) {
+      try {
+        requestScript(url, function (result) {
+          var ok = result && typeof result !== 'string' && result[0] >= 200 && result[0] < 300;
+          if (!ok) {
+            host('log', 'warn', 'module not loaded: ' +
+              (typeof result === 'string' ? result : url + ': HTTP ' + (result && result[0])));
+          }
+          done(ok ? result[3] : null, ok ? result[1] : url);
+        });
+      } catch (e) {
+        later(function () { done(null, url); });
+      }
+    });
+    delete global.__luma_loader;
+  }
   Object.defineProperty(global, '__luma', {
     value: {
       // Run due timers, then tell observers what the page looks like now.
@@ -4000,22 +4030,6 @@
       },
       // A request finished.
       io: finished,
-      // Fetch a script's source for the engine: `done(text, url)`, with
-      // `null` if it could not be had.
-      loadScript: function (url, done) {
-        try {
-          request('GET', url, [], null, 'script', 'same-origin', function (result) {
-            var ok = result && typeof result !== 'string' && result[0] >= 200 && result[0] < 300;
-            if (!ok) {
-              host('log', 'warn', 'module not loaded: ' +
-                (typeof result === 'string' ? result : url + ': HTTP ' + (result && result[0])));
-            }
-            done(ok ? result[3] : null, ok ? result[1] : url);
-          });
-        } catch (e) {
-          later(function () { done(null, url); });
-        }
-      },
       // A `<script type=importmap>`.
       importMap: function (text) {
         var map = JSON.parse(text), imports = map && map.imports;

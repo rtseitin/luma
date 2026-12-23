@@ -227,6 +227,14 @@ impl Browser {
         format!("{name} - Luma")
     }
 
+    /// What a page loaded now would be shown in.
+    pub fn environment(&self) -> luma_style::MediaEnvironment {
+        luma_style::MediaEnvironment {
+            color_scheme: self.color_scheme,
+            ..luma_style::MediaEnvironment::new(page_viewport(self.window))
+        }
+    }
+
     /// The window was resized to `window` CSS pixels.
     pub fn set_window_size(&mut self, window: Viewport) {
         self.window = window;
@@ -780,6 +788,7 @@ mod tests {
             backgrounds: crate::images::Backgrounds::new(),
             web_fonts: Vec::new(),
             scripts,
+            failed: false,
         }
     }
 
@@ -1069,7 +1078,8 @@ mod tests {
     #[test]
     fn the_start_page_starts_with_an_empty_focused_address_bar() {
         let fonts = Arc::new(FontContext::new());
-        let start = crate::navigate::load(&crate::start_page::start_url(), false);
+        let start =
+            crate::navigate::load(&crate::start_page::start_url(), &Default::default(), false);
         let page = Page::new(
             start.url,
             start.doc,

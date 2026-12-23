@@ -32,7 +32,6 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::Parser;
-use luma_css::Stylesheet;
 use luma_dom::Document;
 use luma_layout::LayoutTree;
 use luma_text::FontContext;
@@ -75,49 +74,28 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
+    if windowed {
+        return open_window(&cli);
+    }
     let Some(input) = cli.input.as_deref() else {
-        if !windowed {
-            eprintln!(
-                "luma: error: a document path or URL is required unless opening a window \
-                 (the window needs a terminal and no -o, --dump-*, or --headless)"
-            );
-            return ExitCode::from(2);
-        }
-        let fonts = Arc::new(FontContext::with_system_fonts());
-        let start = navigate::load(&start_page::start_url(), cli.verbose);
-        let page = page::Page::new(
-            start.url,
-            start.doc,
-            start.sheets,
-            start.images,
-            fonts.clone(),
-            cli.viewport,
-        )
-        .with_backgrounds(start.backgrounds);
-        return run_window(page, fonts, &cli, false);
+        eprintln!(
+            "luma: error: a document path or URL is required unless opening a window \
+             (the window needs a terminal and no -o, --dump-*, or --headless)"
+        );
+        return ExitCode::from(2);
     };
-
-    // Problems with a page's own resources (a missing stylesheet, an image
-    // that doesn't decode) are reported for renders and dumps; in the
-    // window they are the page's business, like a browser's console, and
-    // only shown with --verbose.
-    let quiet = windowed && !cli.verbose;
-    let warn = |w: &str| {
-        if !quiet {
-            eprintln!("luma: warning: {w}");
-        }
+    let env = luma_style::MediaEnvironment {
+        color_scheme: cli.color_scheme,
+        ..luma_style::MediaEnvironment::new(cli.viewport)
     };
+    let warn = |w: &str| eprintln!("luma: warning: {w}");
     let mut timings = compat::Timings::start();
     let url = luma_loader::url_from_cli_arg(input);
-    // In the window, a failed load shows an error page instead of exiting.
-    let (resource, load_failed) = match luma_loader::load(&url) {
-        Ok(r) => (r, false),
+    let resource = match luma_loader::load(&url) {
+        Ok(resource) => resource,
         Err(e) => {
             eprintln!("luma: error: {input}: {e}");
-            if !windowed {
-                return ExitCode::FAILURE;
-            }
-            (error_page::error_page(&url, &e), true)
+            return ExitCode::FAILURE;
         }
     };
     if cli.verbose
@@ -165,46 +143,19 @@ fn main() -> ExitCode {
     // the timers due by `--time` run. Scripts can ask how the page looks,
     // so its stylesheets and fonts are loaded first; they are loaded again
     // afterwards (from a cache), with the images, for what the scripts
-    // added. (The window runs scripts when it makes the page.)
+    // added.
     // How far scripts scrolled elements' contents, to show in the render.
     let mut element_scroll = Vec::new();
     timings.done("load");
-    if !windowed && !page_scripts.is_empty() {
+    if !page_scripts.is_empty() {
         luma_loader::cache::enable();
-        let (linked, _) = stylesheets::load_linked_stylesheets(&doc, &base);
-        let mut sheets: Vec<Stylesheet> = linked.into_iter().map(|s| s.sheet).collect();
-        sheets.extend(stylesheets::style_element_imports(&doc, &base).0);
-        let web_fonts = {
-            let mut all = sheets.clone();
-            all.extend(images::document_sheets(&doc));
-            let page_text = doc.text_content(doc.root());
-            stylesheets::load_web_fonts(&all, &base, &page_text, &mut Vec::new())
-        };
-        let fonts = if cli.system_fonts {
-            FontContext::with_system_fonts()
-        } else {
-            FontContext::new()
-        };
-        sheets.insert(0, page::scheme_defaults(&doc, cli.color_scheme));
-        sheets.extend(scripts::noscript_sheet());
         // Images give elements their sizes, which scripts measure too.
-        let images = {
-            let mut all = sheets.clone();
-            all.extend(images::document_sheets(&doc));
-            let mut env = luma_style::MediaEnvironment::new(cli.viewport);
-            env.color_scheme = cli.color_scheme;
-            let styles = luma_style::style_document_in(&doc, &sheets, &env);
-            let image_env = srcset::ImageEnv {
-                viewport_width: cli.viewport.width,
-                scale: 1.0,
-            };
-            images::load_images(&doc, &base, &all, &styles, image_env, &env).images
-        };
+        let found = navigate::load_resources(&doc, &resource.url, &env, true);
         timings.done("load");
         let resources = scripts::Resources {
-            sheets,
-            fonts: Arc::new(fonts.with_web_fonts(&web_fonts)),
-            images,
+            sheets: navigate::page_sheets(&doc, found.sheets, cli.color_scheme),
+            fonts: Arc::new(font_context(&cli, &found.web_fonts)),
+            images: found.images,
             color_scheme: cli.color_scheme,
         };
         if let Some(mut runtime) = scripts::start(
@@ -220,106 +171,22 @@ fn main() -> ExitCode {
         }
         timings.done("script");
     }
-    let base = navigate::document_base(&doc, &resource.url);
-    let (linked, warnings) = stylesheets::load_linked_stylesheets(&doc, &base);
-    for warning in warnings {
-        warn(&warning);
-    }
-    if cli.verbose {
-        for sheet in &linked {
-            eprintln!(
-                "luma: loaded stylesheet {} ({} CSS parse errors)",
-                sheet.url, sheet.error_count
-            );
-        }
-    }
-    let mut extra: Vec<Stylesheet> = linked.into_iter().map(|s| s.sheet).collect();
-    let (imports, warnings) = stylesheets::style_element_imports(&doc, &base);
-    extra.extend(imports);
-    let mut font_warnings = warnings;
-    let web_fonts = {
-        let mut all = extra.clone();
-        all.extend(images::document_sheets(&doc));
-        let page_text = doc.text_content(doc.root());
-        stylesheets::load_web_fonts(&all, &base, &page_text, &mut font_warnings)
-    };
-    for warning in font_warnings {
-        warn(&warning);
-    }
-    if cli.verbose && !web_fonts.is_empty() {
-        eprintln!("luma: loaded {} web fonts", web_fonts.len());
-    }
-
     // Images matter only once there is layout; DOM and style dumps skip
     // fetching them.
-    timings.done("load");
     let rendering = !matches!(render, Render::None);
     let laying_out = rendering || cli.dump_layout || cli.dump_compat.is_some();
-    extra.insert(0, page::scheme_defaults(&doc, cli.color_scheme));
-    extra.extend(scripts::noscript_sheet());
-    let env = luma_style::MediaEnvironment {
-        color_scheme: cli.color_scheme,
-        ..luma_style::MediaEnvironment::new(cli.viewport)
-    };
-    let mut timeline = luma_style::Timeline::new();
-    timeline.time = cli.time;
-    let styles = luma_style::style_document_at(&doc, &extra, &env, &mut timeline);
-    timings.done("style");
-    let (image_map, backgrounds) = if windowed || laying_out {
-        let mut sheets = extra.clone();
-        sheets.extend(images::document_sheets(&doc));
-        let loaded = images::load_images(
-            &doc,
-            &base,
-            &sheets,
-            &styles,
-            srcset::ImageEnv {
-                viewport_width: cli.viewport.width,
-                scale: 1.0,
-            },
-            &env,
-        );
-        for warning in &loaded.warnings {
-            warn(warning);
-        }
-        if cli.verbose {
-            for (url, size) in &loaded.loaded {
-                eprintln!("luma: loaded image {url} ({size})");
-            }
-        }
-        (loaded.images, loaded.backgrounds)
-    } else {
-        (luma_layout::ImageMap::new(), images::Backgrounds::new())
-    };
-
-    if windowed {
-        let fonts = Arc::new(FontContext::with_system_fonts().with_web_fonts(&web_fonts));
-        let page = page::Page::scripted(
-            resource.url.clone(),
-            doc,
-            extra,
-            image_map,
-            fonts.clone(),
-            cli.viewport,
-            luma_style::ColorScheme::Light,
-            &page_scripts,
-            cli.verbose,
-        )
-        .with_backgrounds(backgrounds);
-        return run_window(page, fonts, &cli, load_failed);
+    let found = navigate::load_resources(&doc, &resource.url, &env, laying_out);
+    for warning in &found.warnings {
+        warn(warning);
     }
-    let fonts = (cli.dump_text || laying_out).then(|| {
-        let base = if cli.system_fonts {
-            FontContext::with_system_fonts()
-        } else {
-            FontContext::new()
-        };
-        if web_fonts.is_empty() {
-            base
-        } else {
-            base.with_web_fonts(&web_fonts)
+    if cli.verbose {
+        for loaded in &found.loaded {
+            eprintln!("luma: loaded {loaded}");
         }
-    });
+    }
+    let extra = navigate::page_sheets(&doc, found.sheets, cli.color_scheme);
+    let (image_map, backgrounds) = (found.images, found.backgrounds);
+    let fonts = (cli.dump_text || laying_out).then(|| font_context(&cli, &found.web_fonts));
 
     timings.done("load");
     // Layout restyles for container queries; later steps use the final
@@ -333,6 +200,9 @@ fn main() -> ExitCode {
         tree.scroll_elements(&doc, &element_scroll);
         (styles, Some(tree))
     } else {
+        let mut timeline = luma_style::Timeline::new();
+        timeline.time = cli.time;
+        let styles = luma_style::style_document_at(&doc, &extra, &env, &mut timeline);
         (styles, None)
     };
 
@@ -390,11 +260,51 @@ fn main() -> ExitCode {
     }
 }
 
-/// Show `page` in a window until it is closed. The run fails if the window
-/// can't be shown, or if the first document didn't load (`load_failed`).
-fn run_window(page: page::Page, fonts: Arc<FontContext>, cli: &Cli, load_failed: bool) -> ExitCode {
+/// The fonts a render or dump uses: the bundled ones, the system's if asked
+/// for, and the page's own.
+fn font_context(cli: &Cli, web_fonts: &[luma_text::WebFont]) -> FontContext {
+    let fonts = if cli.system_fonts {
+        FontContext::with_system_fonts()
+    } else {
+        FontContext::new()
+    };
+    if web_fonts.is_empty() {
+        fonts
+    } else {
+        fonts.with_web_fonts(web_fonts)
+    }
+}
+
+/// Show the document (or the start page) in a window until it is closed. A
+/// document that doesn't load shows an error page, and fails the run, as
+/// does a window that can't be shown.
+fn open_window(cli: &Cli) -> ExitCode {
+    let url = cli
+        .input
+        .as_deref()
+        .map_or_else(start_page::start_url, luma_loader::url_from_cli_arg);
+    let env = luma_style::MediaEnvironment::new(cli.viewport);
+    let loaded = navigate::load(&url, &env, cli.verbose);
+    let fonts = Arc::new(FontContext::with_system_fonts());
+    let page_fonts = if loaded.web_fonts.is_empty() {
+        fonts.clone()
+    } else {
+        Arc::new(fonts.with_web_fonts(&loaded.web_fonts))
+    };
+    let page = page::Page::scripted(
+        loaded.url,
+        loaded.doc,
+        loaded.sheets,
+        loaded.images,
+        page_fonts,
+        cli.viewport,
+        env.color_scheme,
+        &loaded.scripts,
+        cli.verbose,
+    )
+    .with_backgrounds(loaded.backgrounds);
     match window::run(page, fonts, cli.viewport, cli.verbose) {
-        Ok(()) if load_failed => ExitCode::FAILURE,
+        Ok(()) if loaded.failed => ExitCode::FAILURE,
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("luma: error: {e}");

@@ -70,12 +70,6 @@ impl Node {
         self.next_sibling
     }
 
-    /// Whether this node has any children.
-    #[inline]
-    pub fn has_children(&self) -> bool {
-        self.first_child.is_some()
-    }
-
     /// The element payload, if this is an element node.
     #[inline]
     pub fn as_element(&self) -> Option<&Element> {

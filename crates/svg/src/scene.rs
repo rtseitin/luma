@@ -306,7 +306,8 @@ impl ClipPath {
 /// Why a scene could not be built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SceneError {
-    /// More than [`MAX_NODES`] nodes.
+    /// More than [`MAX_NODES`] nodes, or nested deeper than
+    /// [`crate::xml::MAX_DEPTH`].
     TooComplex,
 }
 
@@ -421,6 +422,7 @@ pub(crate) fn build(
         host_color,
         ids,
         nodes: 0,
+        depth: 0,
         use_stack: Vec::new(),
         clip_cache: HashMap::new(),
         clip_in_progress: HashSet::new(),
@@ -470,6 +472,8 @@ struct Builder<'a> {
     host_color: Color,
     ids: HashMap<String, NodeId>,
     nodes: usize,
+    /// How many elements deep the walk is, `use` expansions included.
+    depth: usize,
     /// `use` targets currently being expanded, for cycle detection.
     use_stack: Vec<NodeId>,
     clip_cache: HashMap<NodeId, ClipState>,
@@ -553,7 +557,24 @@ impl Builder<'_> {
     }
 
     /// The scene node for one element, or `None` if it draws nothing.
+    /// Nesting is limited, since a page's inline drawings (unlike files,
+    /// which the XML parser checks) can be any depth.
     fn element(
+        &mut self,
+        id: NodeId,
+        parent_style: &SvgStyle,
+        size: (f32, f32),
+    ) -> Result<Option<Node>, SceneError> {
+        if self.depth >= crate::xml::MAX_DEPTH {
+            return Err(SceneError::TooComplex);
+        }
+        self.depth += 1;
+        let node = self.element_node(id, parent_style, size);
+        self.depth -= 1;
+        node
+    }
+
+    fn element_node(
         &mut self,
         id: NodeId,
         parent_style: &SvgStyle,
@@ -1417,6 +1438,18 @@ mod tests {
         )
         .unwrap();
         assert_eq!(count(&g), 0);
+    }
+
+    #[test]
+    fn deep_inline_drawings_are_refused() {
+        let html = format!("<svg>{}<rect width=1 height=1>", "<g>".repeat(20_000));
+        let doc = luma_html::parse(&html);
+        let svg = doc
+            .descendants(doc.root())
+            .find(|&n| doc.element(n).is_some_and(|e| e.name == "svg"))
+            .unwrap();
+        let built = build(&doc, svg, &Rules::new(&[]), Color::BLACK, None);
+        assert_eq!(built.err(), Some(SceneError::TooComplex));
     }
 
     #[test]

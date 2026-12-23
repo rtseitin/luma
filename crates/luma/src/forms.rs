@@ -309,11 +309,13 @@ pub fn urlencode(data: &[(String, String)]) -> String {
     out
 }
 
-/// The request that submitting `form` (of the page at `base`) with
+/// The request that submitting `form` (of the page at `page`, whose
+/// relative URLs resolve against `base`) with
 /// `submitter` makes. `None` for forms that can't be submitted: a
 /// `dialog` method, or an action that isn't `http`, `https` or `file`.
 pub fn submission(
     doc: &Document,
+    page: &Url,
     base: &Url,
     form: NodeId,
     submitter: Option<NodeId>,
@@ -337,7 +339,7 @@ pub fn submission(
     } else {
         luma_loader::resolve(base, action)?
     };
-    if !matches!(url.scheme(), "http" | "https" | "file") {
+    if !matches!(url.scheme(), "http" | "https" | "file") || !luma_loader::may_open(page, &url) {
         return None;
     }
     url.set_fragment(None);
@@ -349,7 +351,7 @@ pub fn submission(
                 "application/x-www-form-urlencoded".to_owned(),
                 encoded.into_bytes(),
             )),
-            referrer: Some(base.clone()),
+            referrer: Some(page.clone()),
         }),
         "dialog" => None,
         _ => {
@@ -357,7 +359,7 @@ pub fn submission(
             Some(Request {
                 url,
                 body: None,
-                referrer: Some(base.clone()),
+                referrer: Some(page.clone()),
             })
         }
     }
@@ -393,7 +395,7 @@ mod tests {
         assert!(toggle(&mut doc, keep));
         assert!(toggle(&mut doc, r2));
         assert!(step_select(&mut doc, sel, 1));
-        let req = submission(&doc, &base, f, Some(find(&doc, "go"))).unwrap();
+        let req = submission(&doc, &base, &base, f, Some(find(&doc, "go"))).unwrap();
         assert_eq!(req.url.as_str(), "https://example.com/login?x=1");
         let (ty, body) = req.body.unwrap();
         assert_eq!(ty, "application/x-www-form-urlencoded");
@@ -404,7 +406,7 @@ mod tests {
         assert_eq!(default_button(&doc, f), Some(find(&doc, "go")));
         // Implicit submission sends no button; GET replaces the query.
         doc.element_mut(f).unwrap().set_attr("method", "get");
-        let req = submission(&doc, &base, f, None).unwrap();
+        let req = submission(&doc, &base, &base, f, None).unwrap();
         assert!(req.body.is_none());
         assert!(
             req.url

@@ -841,16 +841,24 @@ fn base64(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+#[cfg(test)]
+#[test]
+fn percent_decoding_survives_any_text() {
+    assert_eq!(percent_decode("%41%aé%"), "A%aé%".as_bytes());
+}
+
+/// `%XX` escapes to bytes; anything malformed is kept as is.
 fn percent_decode(s: &str) -> Vec<u8> {
+    let hex = |c: u8| (c as char).to_digit(16);
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%'
             && i + 2 < b.len()
-            && let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
         {
-            out.push(v);
+            out.push((h * 16 + l) as u8);
             i += 3;
             continue;
         }

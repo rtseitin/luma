@@ -18,6 +18,7 @@
 //! Requests run on their own threads; the host collects the results.
 
 use luma_loader::Url;
+pub(crate) use luma_loader::http::Credentials;
 use luma_loader::http::{ScriptRequest, ScriptResponse};
 
 /// How a response may be used ([Fetch §2.2.5][mode]).
@@ -33,14 +34,6 @@ pub(crate) enum Mode {
     SameOrigin,
     /// A script or module: fetched from anywhere, run but not read.
     Script,
-}
-
-/// Whether cookies go with a request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Credentials {
-    Omit,
-    SameOrigin,
-    Include,
 }
 
 /// A script's request.
@@ -152,18 +145,20 @@ impl Fetch {
             return Err(format!("{}: not the same origin", self.url));
         }
         let origin = self.page.origin().ascii_serialization();
-        let credentials = match self.credentials {
-            Credentials::Include => true,
-            Credentials::SameOrigin => same,
-            Credentials::Omit => false,
-        };
         let cors = !same && self.mode == Mode::Cors;
         let method = self.method.to_ascii_uppercase();
         if matches!(method.as_str(), "CONNECT" | "TRACE" | "TRACK") {
             return Err(format!("{method} is not allowed"));
         }
-        let unsafe_headers: Vec<&str> = self
-            .headers
+        // A server that isn't asked first gets only what a form could send.
+        let mut headers = self.headers.clone();
+        if self.mode == Mode::NoCors {
+            if !matches!(method.as_str(), "GET" | "HEAD" | "POST") {
+                return Err(format!("{method} is not allowed in no-cors mode"));
+            }
+            headers.retain(|(n, v)| is_safelisted(n, v));
+        }
+        let unsafe_headers: Vec<&str> = headers
             .iter()
             .filter(|(n, v)| !is_safelisted(n, v))
             .map(|(n, _)| n.as_str())
@@ -184,12 +179,18 @@ impl Fetch {
                 headers: Vec::new(),
                 browser_headers: asks,
                 body: None,
-                credentials: false,
+                credentials: Credentials::Omit,
+                simple: false,
                 page: self.page.clone(),
             })
             .map_err(|e| format!("{}: {e}", self.url))?;
-            let allowed = (200..300).contains(&preflight.status)
-                && allows_origin(&preflight, &origin, credentials)
+            let allowed = preflight.url == self.url
+                && (200..300).contains(&preflight.status)
+                && allows_origin(
+                    &preflight,
+                    &origin,
+                    self.credentials == Credentials::Include,
+                )
                 && (matches!(method.as_str(), "GET" | "HEAD" | "POST")
                     || list_allows(header(&preflight, "access-control-allow-methods"), &method))
                 && unsafe_headers
@@ -202,10 +203,11 @@ impl Fetch {
         let response = luma_loader::script_request(&ScriptRequest {
             method,
             url: self.url.clone(),
-            headers: self.headers.clone(),
+            headers: headers.clone(),
             browser_headers: Vec::new(),
             body: self.body.clone(),
-            credentials,
+            credentials: self.credentials,
+            simple,
             page: self.page.clone(),
         })
         .map_err(|e| format!("{}: {e}", self.url))?;
@@ -226,7 +228,9 @@ impl Fetch {
                 headers: Vec::new(),
                 bytes: Vec::new(),
             }),
-            Mode::Cors if allows_origin(&response, &origin, credentials) => {
+            Mode::Cors
+                if allows_origin(&response, &origin, self.credentials == Credentials::Include) =>
+            {
                 let exposed = header(&response, "access-control-expose-headers").map(str::to_owned);
                 let headers = response
                     .headers

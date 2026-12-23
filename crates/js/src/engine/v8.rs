@@ -13,9 +13,11 @@
 //!
 //! A script that runs for longer than [`BUDGET`] is terminated by a
 //! watchdog thread, so a page with an endless loop costs its own script
-//! and not the browser.
+//! and not the browser. One that uses up its memory is stopped too, and
+//! the page runs no more script.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::ffi::c_void;
 use std::marker::PhantomData;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, Once};
@@ -32,6 +34,8 @@ pub(crate) struct V8Engine<H> {
     isolate: v8::OwnedIsolate,
     context: v8::Global<v8::Context>,
     watchdog: Watchdog,
+    /// The page's scripts used up their memory: nothing runs any more.
+    out_of_memory: bool,
     host: PhantomData<H>,
     // Last, so the thread is free again only once the isolate is gone.
     _alive: Alive,
@@ -40,6 +44,25 @@ pub(crate) struct V8Engine<H> {
 thread_local! {
     /// Whether this thread has a live engine.
     static ALIVE: Cell<bool> = const { Cell::new(false) };
+    /// This thread's engine, for [`near_heap_limit`] to stop.
+    static ISOLATE: RefCell<Option<v8::IsolateHandle>> = const { RefCell::new(None) };
+    /// Whether [`near_heap_limit`] stopped it.
+    static HEAP_FULL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The most memory a page's script objects may take, in bytes.
+const HEAP_BYTES: usize = if cfg!(test) { 128 << 20 } else { 2 << 30 };
+
+/// V8 calls this when the heap is almost full, and ends the process if it
+/// fills up. Stop the script, with some room for it to notice.
+extern "C" fn near_heap_limit(_: *mut c_void, current: usize, _: usize) -> usize {
+    ISOLATE.with_borrow(|isolate| {
+        if let Some(isolate) = isolate {
+            isolate.terminate_execution();
+        }
+    });
+    HEAP_FULL.set(true);
+    current + current / 4
 }
 
 /// Marks this thread as having a live engine until dropped.
@@ -81,7 +104,11 @@ impl<H: Host> Engine<H> for V8Engine<H> {
             ));
         };
         initialize();
-        let mut isolate = v8::Isolate::new(v8::CreateParams::default());
+        let params = v8::CreateParams::default().heap_limits(0, HEAP_BYTES);
+        let mut isolate = v8::Isolate::new(params);
+        HEAP_FULL.set(false);
+        ISOLATE.set(Some(isolate.thread_safe_handle()));
+        isolate.add_near_heap_limit_callback(near_heap_limit, std::ptr::null_mut());
         isolate.set_slot(host);
         isolate.set_slot(Modules::default());
         isolate.set_slot(Rejections::default());
@@ -129,6 +156,7 @@ impl<H: Host> Engine<H> for V8Engine<H> {
             isolate,
             context,
             watchdog,
+            out_of_memory: false,
             host: PhantomData,
             _alive: alive,
         })
@@ -183,6 +211,9 @@ impl<H: Host> V8Engine<H> {
         name: &str,
         f: impl FnOnce(&mut v8::PinScope) -> Option<Value>,
     ) -> Result<Value, ScriptError> {
+        if self.out_of_memory {
+            return Ok(Value::Undefined);
+        }
         let run = self.watchdog.start();
         let result = {
             v8::scope!(let scope, &mut self.isolate);
@@ -192,10 +223,14 @@ impl<H: Host> V8Engine<H> {
             match f(scope) {
                 Some(value) => Ok(value),
                 None if scope.has_terminated() => Err(ScriptError {
-                    message: format!(
-                        "script stopped: it ran for more than {} seconds",
-                        BUDGET.as_secs()
-                    ),
+                    message: if HEAP_FULL.get() {
+                        "script stopped: the page's scripts ran out of memory".to_owned()
+                    } else {
+                        format!(
+                            "script stopped: it ran for more than {} seconds",
+                            BUDGET.as_secs()
+                        )
+                    },
                     script: name.to_owned(),
                     line: None,
                 }),
@@ -226,6 +261,7 @@ impl<H: Host> V8Engine<H> {
             }
         };
         self.watchdog.finish(run);
+        self.out_of_memory = HEAP_FULL.get();
         self.isolate.cancel_terminate_execution();
         // Promises rejected during the run that nothing handled by its
         // end (microtasks included) go to the console.
@@ -337,12 +373,10 @@ fn to_v8<'s>(scope: &mut v8::PinScope<'s, '_>, value: &Value) -> v8::Local<'s, v
             None => v8::undefined(scope).into(),
         },
         Value::List(items) => {
-            let array = v8::Array::new(scope, items.len() as i32);
-            for (i, item) in items.iter().enumerate() {
-                let item = to_v8(scope, item);
-                array.set_index(scope, i as u32, item);
-            }
-            array.into()
+            // Built whole: setting items one by one would run setters a
+            // page put on `Array.prototype`.
+            let items: Vec<_> = items.iter().map(|item| to_v8(scope, item)).collect();
+            v8::Array::new_with_elements(scope, &items).into()
         }
     }
 }

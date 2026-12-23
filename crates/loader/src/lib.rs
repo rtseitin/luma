@@ -167,10 +167,21 @@ pub fn load(url: &Url) -> Result<Resource, LoadError> {
     fetch(&Request::get(url.clone())).map(|(r, _)| r)
 }
 
+/// Whether the page at `from` may open or load `to`: only local pages (and
+/// Luma's own) may reach local files.
+pub fn may_open(from: &Url, to: &Url) -> bool {
+    to.scheme() != "file" || matches!(from.scheme(), "file" | "about")
+}
+
 /// Load a subresource of the page at `page` (a stylesheet, image, or
 /// font): like [`load`], with the `Referer` browsers send. Some servers
 /// refuse requests without one.
 pub fn load_for(url: &Url, page: &Url) -> Result<Resource, LoadError> {
+    if !may_open(page, url) {
+        return Err(LoadError::Io(
+            "a web page may not load local files".to_owned(),
+        ));
+    }
     if matches!(url.scheme(), "http" | "https") {
         if let Some(hit) = cache::get(url) {
             return Ok(hit);
@@ -359,7 +370,7 @@ fn truncated(s: &str) -> String {
 }
 
 /// `%XX` escapes to bytes; anything malformed is kept as is.
-fn percent_decode(s: &str) -> Vec<u8> {
+pub fn percent_decode(s: &str) -> Vec<u8> {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
